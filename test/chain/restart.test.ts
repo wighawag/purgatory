@@ -101,6 +101,90 @@ describe('purgatory keyed by chain identity, node restarted behind it', () => {
 		rmSync(dir, {recursive: true, force: true});
 	});
 
+	// The guard alone (no transaction intake): rows seeded in the db.
+
+	it('checks the chain identity on start and stores it', async () => {
+		await node.start({timestamp: GENESIS_TIME});
+		const p = await start(100);
+		const stored = await p.storage.getState(CHAIN_IDENTITY_KEY);
+		expect(stored).toMatch(/^31337:0x[0-9a-f]{64}$/);
+		expect(p.output).toContain(`chain identity: ${stored}`);
+
+		const res = await p.request('/api/admin/check-chain-identity', {
+			method: 'POST',
+		});
+		expect(res.status).toBe(200);
+		expect(await res.json()).toEqual({
+			success: true,
+			identity: {chainId: 31337, genesisHash: stored!.split(':')[1]},
+			reset: false,
+		});
+	});
+
+	it('starts without a reachable node and checks on the first request', async () => {
+		const p = await start(100);
+		expect(
+			p.output.some((l) => l.startsWith('chain identity not checked yet (')),
+		).toBe(true);
+		const down = await p.request('/api/admin/check-chain-identity', {
+			method: 'POST',
+		});
+		expect(down.status).toBe(502);
+		expect(((await down.json()) as any).success).toBe(false);
+
+		await node.start({timestamp: GENESIS_TIME});
+		await new Promise((r) => setTimeout(r, 150));
+		expect((await rpc(p, 'eth_blockNumber')).error).toBeUndefined();
+		expect(await p.storage.getState(CHAIN_IDENTITY_KEY)).toMatch(/^31337:0x/);
+	});
+
+	it('wipes seeded rows when a request finds a new genesis behind it', async () => {
+		await node.start({timestamp: GENESIS_TIME});
+		const p = await start(100);
+		const before = await p.storage.getState(CHAIN_IDENTITY_KEY);
+		await p.storage.insertTransaction({
+			hash: '0x01',
+			from: SENDER,
+			nonce: 0,
+			chainId: 31337,
+		});
+		await p.storage.setAutoForward(false);
+
+		await replaceNode({timestamp: GENESIS_TIME + 1});
+		await new Promise((r) => setTimeout(r, 150));
+		expect((await rpc(p, 'eth_blockNumber')).error).toBeUndefined();
+
+		const after = await p.storage.getState(CHAIN_IDENTITY_KEY);
+		expect(after).not.toBe(before);
+		expect(resetLogs(p)).toEqual([
+			`chain identity changed (${before} to ${after}): db reset`,
+		]);
+		expect(
+			await p.storage.getTransactionHistory({includeHidden: true}),
+		).toEqual([]);
+		expect(await p.storage.isAutoForward()).toBe(true);
+	});
+
+	it('reports a reset from check-chain-identity after a restart with a new chain id', async () => {
+		await node.start({timestamp: GENESIS_TIME});
+		// a long interval: only the fresh check sees the new node
+		const p = await start(60_000);
+		await p.storage.insertTransaction({hash: '0x01', from: SENDER, nonce: 0});
+		await replaceNode({timestamp: GENESIS_TIME, chainId: 31338});
+
+		const res = await p.request('/api/admin/check-chain-identity', {
+			method: 'POST',
+		});
+		const json = (await res.json()) as any;
+		expect(json.success).toBe(true);
+		expect(json.identity.chainId).toBe(31338);
+		expect(json.reset).toBe(true);
+		expect(await p.storage.getTransactionHistory()).toEqual([]);
+		expect(resetLogs(p)).toHaveLength(1);
+	});
+
+	// With transaction intake.
+
 	it('keeps held transactions and history across a node restart with the same identity', async () => {
 		const persistent = {
 			timestamp: GENESIS_TIME,

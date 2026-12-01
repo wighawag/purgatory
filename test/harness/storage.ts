@@ -175,6 +175,26 @@ export class TestStorage {
 		}
 	}
 
+	// Seed a held transaction row directly (no intake involved).
+	async insertTransaction(row: {
+		hash: string;
+		from: string;
+		nonce: number;
+		chainId?: number;
+		status?: TransactionStatus;
+	}): Promise<void> {
+		this.run(
+			`INSERT INTO PendingTransactions (hash, raw_tx, from_address, to_address, nonce, gas_price, gas_limit, value, data, chain_id, tx_type, status, created_at)
+			 VALUES (?, '0x00', ?, NULL, ?, '1', '21000', '0', NULL, ?, 'legacy', ?, ?)`,
+			row.hash,
+			row.from.toLowerCase(),
+			row.nonce,
+			row.chainId ?? null,
+			row.status ?? 'pending',
+			now(),
+		);
+	}
+
 	// === state ===
 
 	async getState(key: string): Promise<string | null> {

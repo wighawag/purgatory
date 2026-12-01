@@ -7,15 +7,19 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 
+use crate::chain::{ChainIdentityGuard, GuardOptions};
 use crate::config::Config;
 use crate::storage::Storage;
 use crate::upstream::Upstream;
-use crate::{cors, health, rpc};
+use crate::{admin, cors, health, rpc};
 
 pub struct App {
     pub config: Config,
     pub storage: Storage,
     pub upstream: Upstream,
+    /// One guard per server, shared by every route, so the upstream's
+    /// identity is cached once and a changed chain wipes the db once.
+    pub chain_identity: ChainIdentityGuard,
 }
 
 #[derive(Clone)]
@@ -30,10 +34,31 @@ impl Deref for AppState {
 
 impl AppState {
     pub fn new(config: Config, storage: Storage) -> AppState {
+        Self::with_guard_options(config, storage, |o| o)
+    }
+
+    /// `customize` adjusts the chain identity guard's options (tests inject
+    /// a clock and an identity fetcher).
+    pub fn with_guard_options(
+        config: Config,
+        storage: Storage,
+        customize: impl FnOnce(GuardOptions) -> GuardOptions,
+    ) -> AppState {
+        let upstream = Upstream::new();
+        let options = customize(GuardOptions::new(
+            upstream.clone(),
+            config.chain_recheck_interval_ms,
+        ));
+        let chain_identity = ChainIdentityGuard::new(options);
+        // Any upstream transport or HTTP error: the node may have been
+        // replaced, ask for its identity again.
+        let guard = chain_identity.clone();
+        upstream.set_error_hook(Arc::new(move |url| guard.invalidate(Some(url))));
         AppState(Arc::new(App {
             config,
             storage,
-            upstream: Upstream::new(),
+            upstream,
+            chain_identity,
         }))
     }
 }
@@ -48,8 +73,15 @@ pub fn router(state: AppState) -> Router {
         .route("/rpc", post(rpc::handle))
         .route("/health", get(health::health))
         .route("/health/upstream", get(health::upstream))
+        .route(
+            "/api/admin/check-chain-identity",
+            post(admin::check_chain_identity),
+        )
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         .layer(axum::middleware::from_fn(cors::cors))
         .with_state(state)
 }
+
+#[cfg(test)]
+mod tests;

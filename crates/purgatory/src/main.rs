@@ -44,6 +44,23 @@ async fn main() {
     let port = config.port;
     let rpc_url = config.rpc_url.clone();
     let state = AppState::new(config, storage);
+
+    // The db belongs to one chain: check the upstream's identity (chain id
+    // and block 0's hash) now. On a different chain the db is wiped, as
+    // --reset-db does. The same check runs again before requests and before
+    // forwarding held transactions, so a node replaced while purgatory runs
+    // is followed.
+    match state
+        .chain_identity
+        .ensure(&state.storage, &rpc_url, true)
+        .await
+    {
+        Ok(check) => println!("chain identity: {}", check.identity.format()),
+        Err(error) => {
+            println!("chain identity not checked yet ({error}); it will be on the first request")
+        }
+    }
+
     let app = router(state);
 
     // All interfaces: IPv6 (dual stack where the system allows it) and IPv4.

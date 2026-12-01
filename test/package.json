@@ -14,6 +14,6 @@
 		"test": "vitest run",
 		"format": "prettier --write .",
 		"format:check": "prettier --check .",
-		"test:rust-stage": "vitest run basic.test.ts api/health.test.ts api/rpc.test.ts -t \"Basic|Health|pass-through|error handling\""
+		"test:rust-stage": "vitest run basic.test.ts api/health.test.ts api/rpc.test.ts chain/restart.test.ts -t \"Basic|Health|pass-through|error handling|checks the chain identity on start|without a reachable node|seeded rows|reports a reset\""
 	}
 }

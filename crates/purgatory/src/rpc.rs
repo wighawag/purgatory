@@ -88,8 +88,28 @@ pub async fn handle(State(state): State<AppState>, body: Bytes) -> Response {
         Err(response) => return response,
     };
 
-    // Seam: the chain identity gate and the intercepted methods plug in
-    // here (later tasks); everything else is forwarded.
+    // Bind the db to the upstream's chain before reading or writing it
+    // (cached; a changed identity wipes the db, see `chain`). When the node
+    // cannot be asked, only accepting a transaction is refused: other
+    // requests go on as before (they reach the node or fail there).
+    if let Err(error) = state
+        .chain_identity
+        .ensure(&state.storage, &target_url, false)
+        .await
+        && request.method.as_deref() == Some("eth_sendRawTransaction")
+    {
+        return json_response(
+            StatusCode::BAD_GATEWAY,
+            &error_value(
+                request.id.clone(),
+                -32603,
+                format!("Upstream unavailable: {error}"),
+            ),
+        );
+    }
+
+    // Seam: the intercepted methods plug in here (later tasks); everything
+    // else is forwarded.
     forward(&state, &target_url, &request).await
 }
 

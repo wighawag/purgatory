@@ -17,10 +17,10 @@ A faithful port of `ChainIdentityGuard` (`packages/server/src/chain/identity.ts`
 
 ## Acceptance criteria
 
-- [ ] Rust unit tests port every case of `packages/server/test/chain/guard.test.ts`, with an injectable clock and identity fetcher like the TypeScript options.
-- [ ] The `chain/restart` acceptance suite passes against the Rust binary, except cases that need transaction intake (`eth_sendRawTransaction`) or the mempool API, which the following tasks enable; list those explicitly.
-- [ ] Health and forwarding acceptance cases still pass; the suite still passes fully against the TypeScript CLI.
-- [ ] `cargo test`, `cargo fmt --check`, `cargo clippy -- -D warnings` pass.
+- [x] Rust unit tests port every case of `packages/server/test/chain/guard.test.ts`, with an injectable clock and identity fetcher like the TypeScript options.
+- [x] The `chain/restart` acceptance suite passes against the Rust binary, except cases that need transaction intake (`eth_sendRawTransaction`) or the mempool API, which the following tasks enable; list those explicitly.
+- [x] Health and forwarding acceptance cases still pass; the suite still passes fully against the TypeScript CLI.
+- [x] `cargo test`, `cargo fmt --check`, `cargo clippy -- -D warnings` pass.
 
 ## Blocked by
 
@@ -35,3 +35,14 @@ Port the semantics exactly, including the subtle ones (generation counter, share
 FIRST, check this task against current reality (launch snapshot, may have DRIFTED): does the Rust crate have the seams the skeleton task promised (config with the recheck interval, storage with state get/set/compare-and-set and reset, an upstream client with an error hook, an RPC handler seam)? If not, stop and report.
 
 Keep commands bounded, stop processes you start, temp-dir dbs only. RECORD non-obvious in-scope decisions in a `## Decisions` block at the end of your final report.
+
+## Decisions
+
+- When the guard cannot read the node's identity, only `eth_sendRawTransaction` is refused (`-32603 Upstream unavailable: ...`, HTTP 502); every other JSON-RPC request goes on (and is forwarded). This is the TypeScript behaviour pinned by the `guard.test.ts` case "refuses a transaction, but lets reads through", which the task asks to port; the task's "every JSON-RPC request runs `ensure` ... failure: 502" is read as "runs `ensure`, and a failure is a 502 for the transaction path".
+- Each check runs as its own tokio task, shared by concurrent callers through a `futures_util` `Shared` future, and removes itself from the running map when it completes. Like a JavaScript promise it runs to completion even if every caller goes away (an HTTP client disconnecting mid-wipe cannot leave the db reset without its identity). Alternative considered: a lazily polled shared future, which a dropped request could stop half way.
+- The guard talks to the db through an `IdentityStore` trait (implemented by `Storage`) so the "stale read from another isolate" case can be ported with a fake store, as TypeScript subclassed `MempoolStorage`.
+- Options mirror the TypeScript ones (`recheck_interval_ms`, `log`, `now`, `fetch_identity`); `AppState::with_guard_options` lets server-level tests inject them. The identity reads go straight through `Upstream::post`, so they never trigger the upstream error hook (as in TypeScript, where `rpcCall` used `fetch` directly).
+- A db error inside a check is reported as `Unavailable("db error: ...")` (TypeScript let the exception become a generic 500).
+- `fetch_chain_identity` accepts the chain id as a hex or decimal string (or a JSON number) and refuses values above 2^53 - 1, matching `Number(...)` + `Number.isSafeInteger`.
+- The "in the server" guard cases are Rust tests over the router (`tower::ServiceExt::oneshot`) with a tiny in-test fake node instead of anvil; the refusal case sends a dummy `0x00` raw transaction, since the gate refuses before decoding.
+- Four acceptance cases were added to `chain/restart.test.ts` that exercise the guard through the process WITHOUT transaction intake (rows seeded through the test storage helper's new `insertTransaction`): identity checked and printed on start, startup with the node down then checked on first request, wipe of seeded rows on a new genesis, and `check-chain-identity` reporting `reset: true`. They pass on both implementations (56 cases on TypeScript, 18 in the Rust stage filter).
