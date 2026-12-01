@@ -63,7 +63,8 @@ export type MempoolStateKey =
 	| 'min_gas_price'
 	| 'auto_forward'
 	| 'replacement_enabled'
-	| 'min_replacement_bump';
+	| 'min_replacement_bump'
+	| 'chain_identity';
 
 // Mempool statistics
 export interface MempoolStats {

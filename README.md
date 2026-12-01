@@ -43,6 +43,14 @@ Options:
   --reset-db           Reset the database on startup
 ```
 
+### Chain identity
+
+The database belongs to one chain. Purgatory reads the upstream's identity (`eth_chainId` and block 0's hash) on start, before handling RPC requests and before forwarding held transactions, and stores it in `MempoolState` under `chain_identity`. The answer is cached for a few seconds and asked again after any upstream error, so a node replaced while purgatory runs is followed without restarting purgatory.
+
+When the node turns out to serve another chain (another chain id, or the same id with a new genesis, as every hardhat restart is), purgatory wipes its database exactly as `--reset-db` does (held transactions and history), logs `chain identity changed (<old> to <new>): db reset` and stores the new identity. A database with no stored identity (new, or written by an older purgatory) adopts the node's identity as is. The check is always on: a held transaction for another chain can never be valid. Transactions signed for another chain id than the node's are refused, and are never forwarded.
+
+With a persistent `--db`, `--reset-db` is therefore only needed to wipe a database on purpose.
+
 ## Architecture
 
 ```
@@ -114,6 +122,12 @@ Standard Ethereum JSON-RPC proxy. All methods are forwarded to the upstream node
 | GET | `/health` | Health check |
 | GET | `/health/upstream` | Upstream node health check |
 
+#### Admin
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/api/admin/check-chain-identity` | Check the upstream's chain identity now (wipes the db on a change) |
+
 ### Web Dashboard
 
 Access the visual dashboard at `/ui` to:
@@ -135,6 +149,8 @@ pnpm test
 cd packages/server
 pnpm test
 ```
+
+The server tests start anvil (it must be on `PATH`) on port 5051, and on 5052 for the tests that restart a node behind purgatory. Set `PURGATORY_TEST_RPC_PORT` (and optionally `PURGATORY_TEST_NODE_PORT`, default `PURGATORY_TEST_RPC_PORT + 1`) to use other ports.
 
 ### Development Mode
 

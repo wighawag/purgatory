@@ -282,7 +282,11 @@ export function getMempoolAPI<CustomEnv extends Env>(
 				);
 			}
 
-			const mempool = new MempoolManager(config.storage, targetUrl);
+			const mempool = new MempoolManager(
+				config.storage,
+				targetUrl,
+				config.chainIdentity,
+			);
 			const result = await mempool.forceInclude(hash);
 
 			if (!result.success) {
@@ -359,11 +363,29 @@ export function getMempoolAPI<CustomEnv extends Env>(
 				);
 			}
 
-			const mempool = new MempoolManager(config.storage, targetUrl);
+			const mempool = new MempoolManager(
+				config.storage,
+				targetUrl,
+				config.chainIdentity,
+			);
 			const results: {hash: string; success: boolean; error?: string}[] = [];
 
+			// One fresh chain identity check for the whole batch.
+			let identity;
+			try {
+				identity = await mempool.checkChainIdentity(true);
+			} catch (error) {
+				return c.json<ApiResponse>(
+					{
+						success: false,
+						error: `Upstream unavailable: ${error instanceof Error ? error.message : String(error)}`,
+					},
+					502,
+				);
+			}
+
 			for (const hash of body.hashes) {
-				const result = await mempool.forceInclude(hash as Hash);
+				const result = await mempool.forceInclude(hash as Hash, {identity});
 				results.push({
 					hash,
 					success: result.success,
@@ -426,7 +448,11 @@ export function getMempoolAPI<CustomEnv extends Env>(
 				);
 			}
 
-			const mempool = new MempoolManager(config.storage, targetUrl);
+			const mempool = new MempoolManager(
+				config.storage,
+				targetUrl,
+				config.chainIdentity,
+			);
 			const result = await mempool.flushPending();
 
 			return c.json<ApiResponse>({
@@ -467,7 +493,11 @@ export function getMempoolAPI<CustomEnv extends Env>(
 				);
 			}
 
-			const mempool = new MempoolManager(config.storage, targetUrl);
+			const mempool = new MempoolManager(
+				config.storage,
+				targetUrl,
+				config.chainIdentity,
+			);
 			const result = await mempool.hideTransaction(hash);
 
 			if (!result.success) {
@@ -502,7 +532,11 @@ export function getMempoolAPI<CustomEnv extends Env>(
 				);
 			}
 
-			const mempool = new MempoolManager(config.storage, targetUrl);
+			const mempool = new MempoolManager(
+				config.storage,
+				targetUrl,
+				config.chainIdentity,
+			);
 			const result = await mempool.restoreTransaction(hash);
 
 			if (!result.success) {

@@ -13,6 +13,7 @@ import {
 	createJsonRpcError,
 } from '../rpc/proxy.js';
 import type {JsonRpcResponse} from '../rpc/types.js';
+import type {ChainIdentity, ChainIdentityGuard} from '../chain/identity.js';
 import {logs} from 'named-logs';
 
 const logger = logs('state');
@@ -28,7 +29,33 @@ export class MempoolManager {
 	constructor(
 		private storage: MempoolStorage,
 		private targetUrl: string,
+		// When given, nothing is accepted or forwarded unless the db belongs to
+		// the upstream's chain (see ChainIdentityGuard).
+		private chainIdentity?: ChainIdentityGuard,
 	) {}
+
+	private proxyOptions() {
+		return {
+			targetUrl: this.targetUrl,
+			onUpstreamError: () => this.chainIdentity?.invalidate(this.targetUrl),
+		};
+	}
+
+	// The upstream's identity, the db reconciled with it. `fresh` asks the node
+	// even if a recent answer is cached. Undefined when no guard is configured.
+	async checkChainIdentity(
+		fresh: boolean = false,
+	): Promise<ChainIdentity | undefined> {
+		if (!this.chainIdentity) {
+			return undefined;
+		}
+		const {identity} = await this.chainIdentity.ensure(
+			this.storage,
+			this.targetUrl,
+			{fresh},
+		);
+		return identity;
+	}
 
 	// Get current mempool state
 	async getState(): Promise<MempoolState> {
@@ -62,6 +89,29 @@ export class MempoolManager {
 		const validation = validateTransaction(decoded);
 		if (!validation.valid) {
 			return createJsonRpcError(requestId, -32000, validation.error!);
+		}
+
+		// A transaction signed for another chain can never be valid here.
+		let identity: ChainIdentity | undefined;
+		try {
+			identity = await this.checkChainIdentity();
+		} catch (error) {
+			return createJsonRpcError(
+				requestId,
+				-32603,
+				`Upstream unavailable: ${errorMessage(error)}`,
+			);
+		}
+		if (
+			identity &&
+			decoded.chainId !== undefined &&
+			decoded.chainId !== identity.chainId
+		) {
+			return createJsonRpcError(
+				requestId,
+				-32000,
+				`Transaction is for chain ${decoded.chainId}, upstream is chain ${identity.chainId}`,
+			);
 		}
 
 		// Get current state
@@ -132,7 +182,7 @@ export class MempoolManager {
 				method: 'eth_sendRawTransaction',
 				params: [rawTx],
 			},
-			{targetUrl: this.targetUrl},
+			this.proxyOptions(),
 		);
 
 		// Update status if successful
@@ -144,7 +194,26 @@ export class MempoolManager {
 	}
 
 	// Force-include a pending transaction (can include hidden transactions)
-	async forceInclude(hash: Hash): Promise<{success: boolean; error?: string}> {
+	// `identity`: an identity already checked fresh by the caller (one check
+	// for a batch); otherwise the upstream is asked now, since a held
+	// transaction must never reach another chain.
+	async forceInclude(
+		hash: Hash,
+		options?: {identity?: ChainIdentity},
+	): Promise<{success: boolean; error?: string}> {
+		let identity = options?.identity;
+		if (!identity) {
+			try {
+				identity = await this.checkChainIdentity(true);
+			} catch (error) {
+				return {
+					success: false,
+					error: `Upstream unavailable: ${errorMessage(error)}`,
+				};
+			}
+		}
+
+		// Read after the check: a changed chain identity has wiped the db.
 		const tx = await this.storage.getTransaction(hash, true); // include hidden
 		if (!tx) {
 			return {success: false, error: `Transaction ${hash} not found`};
@@ -152,6 +221,17 @@ export class MempoolManager {
 
 		if (tx.status !== 'pending') {
 			return {success: false, error: `Transaction already ${tx.status}`};
+		}
+
+		if (
+			identity &&
+			tx.chainId !== undefined &&
+			tx.chainId !== identity.chainId
+		) {
+			return {
+				success: false,
+				error: `Transaction is for chain ${tx.chainId}, upstream is chain ${identity.chainId}`,
+			};
 		}
 
 		const response = await this.forwardTransaction(hash, tx.rawTx);
@@ -213,6 +293,16 @@ export class MempoolManager {
 
 	// Forward all pending transactions
 	async flushPending(): Promise<{forwarded: number; failed: number}> {
+		// One fresh identity check for the whole flush, before reading what is
+		// held (a changed chain wipes it).
+		let identity: ChainIdentity | undefined;
+		try {
+			identity = await this.checkChainIdentity(true);
+		} catch (error) {
+			const held = await this.storage.getPendingTransactions();
+			logger.warn(`flush skipped: ${errorMessage(error)}`);
+			return {forwarded: 0, failed: held.length};
+		}
 		const pending = await this.storage.getPendingTransactions();
 		let forwarded = 0;
 		let failed = 0;
@@ -230,7 +320,7 @@ export class MempoolManager {
 			txs.sort((a, b) => a.nonce - b.nonce);
 
 			for (const tx of txs) {
-				const result = await this.forceInclude(tx.hash as Hash);
+				const result = await this.forceInclude(tx.hash as Hash, {identity});
 				if (result.success) {
 					forwarded++;
 				} else {
@@ -241,4 +331,8 @@ export class MempoolManager {
 
 		return {forwarded, failed};
 	}
+}
+
+function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
 }

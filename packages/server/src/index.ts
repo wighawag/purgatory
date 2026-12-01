@@ -12,6 +12,19 @@ import {getUIRoutes} from './ui/index.js';
 import {getAdminAPI} from './api/admin/index.js';
 
 export type {Env};
+export {
+	ChainIdentityGuard,
+	fetchChainIdentity,
+	formatChainIdentity,
+	UpstreamUnavailableError,
+	CHAIN_IDENTITY_KEY,
+	DEFAULT_RECHECK_INTERVAL_MS,
+} from './chain/identity.js';
+export type {
+	ChainIdentity,
+	ChainIdentityCheck,
+	ChainIdentityOptions,
+} from './chain/identity.js';
 
 // export type {Storage} from './storage/index.js';
 

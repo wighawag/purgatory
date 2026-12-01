@@ -7,5 +7,6 @@ const processIdNum = process.pid;
 
 export const poolId = `${(poolIdNum * 1000 + workerIdNum * 100 + (processIdNum % 100)).toString()}`;
 
-export const RPC_PORT = 5051;
+// PURGATORY_TEST_RPC_PORT lets a busy machine move the test node off its default port.
+export const RPC_PORT = Number(process.env.PURGATORY_TEST_RPC_PORT || 5051);
 export const RPC_URL = `http://localhost:${RPC_PORT}/${poolId}`;

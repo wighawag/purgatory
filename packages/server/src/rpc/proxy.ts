@@ -5,6 +5,10 @@ const logger = logs('rpc:proxy');
 
 export interface ProxyOptions {
 	targetUrl: string;
+	// Called when the upstream cannot be reached or answers with an HTTP
+	// error, e.g. to have the chain identity rechecked (the node may have been
+	// replaced).
+	onUpstreamError?: (error: unknown) => void;
 }
 
 export async function forwardRpcRequest(
@@ -19,15 +23,24 @@ export async function forwardRpcRequest(
 	// );
 	// logger.debug(`Request body: ${body}`);
 
-	const response = await fetch(options.targetUrl, {
-		method: 'POST',
-		headers: {
-			'Content-Type': 'application/json',
-		},
-		body,
-	});
+	let response: Response;
+	try {
+		response = await fetch(options.targetUrl, {
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+			},
+			body,
+		});
+	} catch (error) {
+		options.onUpstreamError?.(error);
+		throw error;
+	}
 
 	if (!response.ok) {
+		options.onUpstreamError?.(
+			new Error(`Upstream error: ${response.status} ${response.statusText}`),
+		);
 		const errorBody = await response.text();
 		logger.error(
 			`Upstream error: ${response.status} ${response.statusText}`,

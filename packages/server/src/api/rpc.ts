@@ -48,8 +48,31 @@ export function getRpcAPI<CustomEnv extends Env>(
 				);
 			}
 
+			// Bind the db to the upstream's chain before reading or writing it
+			// (cached; a changed identity wipes the db, see ChainIdentityGuard).
+			try {
+				await config.chainIdentity.ensure(config.storage, targetUrl);
+			} catch (error) {
+				return c.json(
+					createJsonRpcError(
+						request.id ?? null,
+						-32603,
+						`Upstream unavailable: ${error instanceof Error ? error.message : String(error)}`,
+					),
+					502,
+				);
+			}
+			const proxyOptions = {
+				targetUrl,
+				onUpstreamError: () => config.chainIdentity.invalidate(targetUrl),
+			};
+
 			// Create mempool manager
-			const mempool = new MempoolManager(config.storage, targetUrl);
+			const mempool = new MempoolManager(
+				config.storage,
+				targetUrl,
+				config.chainIdentity,
+			);
 
 			// Handle intercepted methods
 			switch (request.method) {
@@ -135,7 +158,7 @@ export function getRpcAPI<CustomEnv extends Env>(
 
 					if (blockTag === 'pending') {
 						// Get pending count from node (includes forwarded txs in node's mempool)
-						const response = await forwardRpcRequest(request, {targetUrl});
+						const response = await forwardRpcRequest(request, proxyOptions);
 
 						if (!response.error && response.result) {
 							const nodePendingCount = parseInt(response.result as string, 16);
@@ -179,7 +202,7 @@ export function getRpcAPI<CustomEnv extends Env>(
 			}
 
 			// Forward non-intercepted methods to the target node
-			const response = await forwardRpcRequest(request, {targetUrl});
+			const response = await forwardRpcRequest(request, proxyOptions);
 			return c.json(response);
 		});
 

@@ -92,6 +92,30 @@ async function main() {
     );
   }
 
+  // The db belongs to one chain: check the upstream's identity (chain id and
+  // block 0's hash) now. On a different chain the db is wiped, as --reset-db
+  // does. The same check runs again before requests and before forwarding
+  // held transactions, so a node replaced while purgatory runs is followed.
+  const identityResponse = await app.fetch(
+    new Request("http://localhost/api/admin/check-chain-identity", {
+      method: "POST",
+    }),
+  );
+  const identityResult = (await identityResponse.json()) as {
+    success: boolean;
+    identity?: { chainId: number; genesisHash: string };
+    error?: string;
+  };
+  if (identityResult.success && identityResult.identity) {
+    console.log(
+      `chain identity: ${identityResult.identity.chainId}:${identityResult.identity.genesisHash}`,
+    );
+  } else {
+    console.log(
+      `chain identity not checked yet (${identityResult.error}); it will be on the first request`,
+    );
+  }
+
   serve({
     fetch: app.fetch,
     port,

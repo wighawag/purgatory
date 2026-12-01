@@ -18,7 +18,35 @@ export function getAdminAPI<CustomEnv extends Env>(
 				throw new Error(`can only reset db in dev mode `);
 			}
 			await storage.reset();
+			// The stored chain identity went with the reset: ask the node again.
+			config.chainIdentity.invalidate();
 			return c.json({success: true});
+		})
+		// Check now that the db belongs to the upstream's chain (wiping it if
+		// not). The same check runs on its own before RPC requests and before
+		// forwarding held transactions; this lets a host run it on start.
+		.post('/check-chain-identity', async (c) => {
+			const config = c.get('config');
+			const targetUrl = config.env.RPC_URL;
+			if (!targetUrl) {
+				return c.json({success: false, error: 'RPC_URL not configured'}, 500);
+			}
+			try {
+				const {identity, reset} = await config.chainIdentity.ensure(
+					config.storage,
+					targetUrl,
+					{fresh: true},
+				);
+				return c.json({success: true, identity, reset});
+			} catch (error) {
+				return c.json(
+					{
+						success: false,
+						error: error instanceof Error ? error.message : String(error),
+					},
+					502,
+				);
+			}
 		})
 		.post('/setup-db', async (c) => {
 			const config = c.get('config');
