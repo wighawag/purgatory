@@ -265,3 +265,256 @@ async fn gets_and_sets_min_replacement_bump() {
     s.set_min_replacement_bump("12.5".into()).await.unwrap();
     assert_eq!(s.get_min_replacement_bump().await.unwrap(), 12);
 }
+
+// === getPendingTransactions ===
+
+fn from_other(mut tx: NewTransaction) -> NewTransaction {
+    tx.from = "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266".into();
+    tx
+}
+
+#[tokio::test]
+async fn returns_only_pending_transactions() {
+    let s = memory_storage().await;
+    s.add_transaction(base_tx(&h('1'), 0)).await.unwrap();
+    s.add_transaction(base_tx(&h('2'), 1)).await.unwrap();
+    s.update_status(&h('1'), Status::Forwarded, None)
+        .await
+        .unwrap();
+    let pending = s
+        .get_pending_transactions(Default::default())
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].hash, h('2'));
+}
+
+#[tokio::test]
+async fn filters_by_from_address() {
+    let s = memory_storage().await;
+    s.add_transaction(base_tx(&h('1'), 0)).await.unwrap();
+    s.add_transaction(from_other(base_tx(&h('2'), 0)))
+        .await
+        .unwrap();
+    let txs = s
+        .get_pending_transactions(TransactionFilter {
+            from: Some(FROM.into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(txs.len(), 1);
+    assert_eq!(txs[0].from, FROM);
+}
+
+fn numbered(i: u64) -> String {
+    format!("0x{:0>64}", i + 1)
+}
+
+#[tokio::test]
+async fn supports_pagination_with_limit_and_offset() {
+    let s = memory_storage().await;
+    for i in 0..5 {
+        s.add_transaction(base_tx(&numbered(i), i)).await.unwrap();
+    }
+    let page = |offset| TransactionFilter {
+        limit: Some(2),
+        offset: Some(offset),
+        ..Default::default()
+    };
+    let page1 = s.get_pending_transactions(page(0)).await.unwrap();
+    let page2 = s.get_pending_transactions(page(2)).await.unwrap();
+    assert_eq!(page1.len(), 2);
+    assert_eq!(page2.len(), 2);
+    assert_ne!(page1[0].hash, page2[0].hash);
+}
+
+// === removeTransaction ===
+
+#[tokio::test]
+async fn removes_a_transaction() {
+    let s = memory_storage().await;
+    s.add_transaction(base_tx(&h('a'), 0)).await.unwrap();
+    s.remove_transaction(&h('a')).await.unwrap();
+    assert!(s.get_transaction(&h('a'), false).await.unwrap().is_none());
+}
+
+// === clearPending ===
+
+#[tokio::test]
+async fn clears_all_pending_transactions() {
+    let s = memory_storage().await;
+    s.add_transaction(base_tx(&h('1'), 0)).await.unwrap();
+    s.add_transaction(base_tx(&h('2'), 1)).await.unwrap();
+    // a forwarded one is not cleared
+    s.update_status(&h('1'), Status::Forwarded, None)
+        .await
+        .unwrap();
+    s.clear_pending().await.unwrap();
+    assert!(
+        s.get_pending_transactions(Default::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let forwarded = s.get_transaction(&h('1'), false).await.unwrap().unwrap();
+    assert_eq!(forwarded.status, "forwarded");
+}
+
+// === getStats ===
+
+#[tokio::test]
+async fn returns_correct_statistics() {
+    let s = memory_storage().await;
+    s.add_transaction(base_tx(&h('1'), 0)).await.unwrap();
+    s.add_transaction(base_tx(&h('2'), 1)).await.unwrap();
+    s.add_transaction(from_other(base_tx(&h('3'), 2)))
+        .await
+        .unwrap();
+    s.update_status(&h('1'), Status::Forwarded, None)
+        .await
+        .unwrap();
+    s.update_status(&h('2'), Status::Dropped, None)
+        .await
+        .unwrap();
+    let stats = s.get_stats().await.unwrap();
+    assert_eq!(stats.total_pending, 1);
+    assert_eq!(stats.total_forwarded, 1);
+    assert_eq!(stats.total_dropped, 1);
+    // only one sender has a pending transaction
+    assert_eq!(stats.unique_senders, 1);
+}
+
+// === getNonceConflicts ===
+
+#[tokio::test]
+async fn returns_no_conflicts_when_nonces_differ() {
+    let s = memory_storage().await;
+    s.add_transaction(base_tx(&h('1'), 0)).await.unwrap();
+    s.add_transaction(base_tx(&h('2'), 1)).await.unwrap();
+    assert!(s.get_nonce_conflicts().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn detects_nonce_conflicts_for_same_sender() {
+    let s = memory_storage().await;
+    s.add_transaction(base_tx(&h('1'), 0)).await.unwrap();
+    s.add_transaction(base_tx(&h('2'), 0)).await.unwrap();
+    let conflicts = s.get_nonce_conflicts().await.unwrap();
+    assert_eq!(conflicts.len(), 1);
+    let hashes = &conflicts[&format!("{FROM}:0")];
+    assert_eq!(hashes.len(), 2);
+    assert!(hashes.contains(&h('1')));
+    assert!(hashes.contains(&h('2')));
+}
+
+#[tokio::test]
+async fn only_includes_pending_transactions_in_conflicts() {
+    let s = memory_storage().await;
+    s.add_transaction(base_tx(&h('1'), 0)).await.unwrap();
+    s.add_transaction(base_tx(&h('2'), 0)).await.unwrap();
+    s.update_status(&h('1'), Status::Forwarded, None)
+        .await
+        .unwrap();
+    assert!(s.get_nonce_conflicts().await.unwrap().is_empty());
+}
+
+// === hideTransaction ===
+
+#[tokio::test]
+async fn hides_a_transaction_and_excludes_it_from_normal_queries() {
+    let s = memory_storage().await;
+    s.add_transaction(base_tx(&h('a'), 0)).await.unwrap();
+    assert!(s.get_transaction(&h('a'), false).await.unwrap().is_some());
+    s.hide_transaction(&h('a')).await.unwrap();
+    assert!(s.get_transaction(&h('a'), false).await.unwrap().is_none());
+    assert!(s.get_transactions_by_sender(FROM).await.unwrap().is_empty());
+    let with_hidden = s.get_transaction(&h('a'), true).await.unwrap().unwrap();
+    assert!(with_hidden.deleted_at.is_some());
+}
+
+#[tokio::test]
+async fn hides_multiple_transactions_from_same_sender() {
+    let s = memory_storage().await;
+    for i in 0..3 {
+        s.add_transaction(base_tx(&numbered(i), i)).await.unwrap();
+    }
+    // hide nonce 1
+    s.hide_transaction(&numbered(1)).await.unwrap();
+    let visible = s.get_transactions_by_sender(FROM).await.unwrap();
+    assert_eq!(
+        visible.iter().map(|t| t.nonce).collect::<Vec<_>>(),
+        vec![0, 2]
+    );
+}
+
+// === restoreTransaction ===
+
+#[tokio::test]
+async fn restores_a_hidden_transaction() {
+    let s = memory_storage().await;
+    s.add_transaction(base_tx(&h('a'), 0)).await.unwrap();
+    s.hide_transaction(&h('a')).await.unwrap();
+    assert!(s.get_transaction(&h('a'), false).await.unwrap().is_none());
+    s.restore_transaction(&h('a')).await.unwrap();
+    let visible = s.get_transaction(&h('a'), false).await.unwrap().unwrap();
+    assert_eq!(visible.deleted_at, None);
+    assert_eq!(s.get_transactions_by_sender(FROM).await.unwrap().len(), 1);
+}
+
+// === getHiddenTransactions ===
+
+#[tokio::test]
+async fn returns_all_hidden_transactions() {
+    let s = memory_storage().await;
+    for i in 0..3 {
+        s.add_transaction(base_tx(&numbered(i), i)).await.unwrap();
+    }
+    s.hide_transaction(&numbered(1)).await.unwrap();
+    s.hide_transaction(&numbered(2)).await.unwrap();
+    let hidden = s.get_hidden_transactions(None).await.unwrap();
+    assert_eq!(
+        hidden.iter().map(|t| t.nonce).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+}
+
+#[tokio::test]
+async fn filters_hidden_transactions_by_sender() {
+    let s = memory_storage().await;
+    s.add_transaction(base_tx(&h('1'), 0)).await.unwrap();
+    s.add_transaction(from_other(base_tx(&h('2'), 0)))
+        .await
+        .unwrap();
+    s.hide_transaction(&h('1')).await.unwrap();
+    s.hide_transaction(&h('2')).await.unwrap();
+    let hidden = s.get_hidden_transactions(Some(FROM.into())).await.unwrap();
+    assert_eq!(hidden.len(), 1);
+    assert_eq!(hidden[0].from, FROM);
+}
+
+#[tokio::test]
+async fn compares_gas_prices_as_integers() {
+    let s = memory_storage().await;
+    s.add_transaction(base_tx(&h('1'), 0)).await.unwrap(); // 10 gwei
+    let mut cheap = base_tx(&h('2'), 1);
+    cheap.gas_price = Some(gwei(2));
+    s.add_transaction(cheap).await.unwrap();
+    let at_least_5 = s
+        .get_pending_transactions(TransactionFilter {
+            min_gas_price: Some(gwei(5)),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(at_least_5.len(), 1);
+    assert_eq!(at_least_5[0].hash, h('1'));
+    let at_most_5 = s
+        .get_pending_transactions(TransactionFilter {
+            max_gas_price: Some(gwei(5)),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(at_most_5[0].hash, h('2'));
+}

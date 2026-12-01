@@ -38,12 +38,12 @@ pnpm --filter purgatory-acceptance test chain/restart.test.ts -t "new chain id"
 
 `--chain-recheck-interval-ms <ms>` sets how long a chain identity check is trusted (default 2000). The restart tests use it; it is not shown in `--help`.
 
-## Rust binary, stage by stage
+## Rust binary
 
-While the Rust rewrite is in progress, `pnpm test:acceptance:rust-stage` (root) builds `target/release/purgatory` and runs only the cases expected to pass at the current stage (`test:rust-stage` in `test/package.json`, a vitest file and name filter); `pnpm test:acceptance:rust` runs the whole suite against it.
+`pnpm test:acceptance:rust` (root) builds `target/release/purgatory` and runs the whole suite against it.
 
-| Stage (task)                     | Cases expected to pass against the Rust binary                                                                                                                                                                                                                                                                                                                                                               |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `rust-server-skeleton-and-proxy` | `basic.test.ts`, `api/health.test.ts`, `api/rpc.test.ts` "pass-through methods" and "error handling"                                                                                                                                                                                                                                                                                                         |
-| `rust-chain-identity-guard`      | adds the `chain/restart.test.ts` cases that seed rows directly: "checks the chain identity on start", "starts without a reachable node", "wipes seeded rows ...", "reports a reset from check-chain-identity ...". The six other restart cases all send a transaction first (`eth_sendRawTransaction`) and wait for `rust-transaction-intake`; the include/flush parts of them need `rust-mempool-rest-api`. |
-| `rust-transaction-intake`        | all of `api/rpc.test.ts`, and the restart case "refuses a transaction signed for another chain than the node". The five remaining restart cases switch auto-forward off through `/api/mempool/auto-forward` and include/flush through the mempool API: they wait for `rust-mempool-rest-api`.                                                                                                                |
+While the rewrite was in progress the suite was enabled stage by stage: skeleton (health, forwarding, JSON-RPC errors), chain identity (the restart cases that seed rows directly), transaction intake (`api/rpc.test.ts`, the other-chain refusal), then the REST API (everything). See the `## Decisions` of each task in `work/tasks/done/`.
+
+## Parity check
+
+`pnpm parity` (root) builds both implementations and runs `parity/parity.test.ts`: the same scripted session (transactions of every type sent through JSON-RPC, then every `/api/mempool` and `/api/admin` route, including error cases) against each, each in front of its own fresh anvil, and diffs the JSON bodies with timestamps ignored. `PARITY_A` / `PARITY_B` choose the two commands. Explained differences are listed in the test (`EXPLAINED`); any other difference fails it.

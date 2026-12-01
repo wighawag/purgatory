@@ -2,7 +2,7 @@
 //! Addresses are stored lowercase, wei amounts as decimal strings.
 
 use alloy_primitives::U256;
-use rusqlite::{Row, params};
+use rusqlite::{OptionalExtension, Row, params};
 
 use super::{Result, Storage, keys};
 use crate::time::now_secs;
@@ -75,6 +75,29 @@ impl PendingTransaction {
     }
 }
 
+/// Criteria of `get_pending_transactions` / `get_transaction_history`.
+#[derive(Debug, Clone, Default)]
+pub struct TransactionFilter {
+    pub status: Option<String>,
+    pub from: Option<String>,
+    pub min_gas_price: Option<U256>,
+    pub max_gas_price: Option<U256>,
+    /// 0 means no limit
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+    pub include_hidden: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MempoolStats {
+    pub total_pending: i64,
+    pub total_forwarded: i64,
+    /// dropped + replaced
+    pub total_dropped: i64,
+    pub oldest_pending: Option<i64>,
+    pub unique_senders: i64,
+}
+
 /// What `add_transaction` stores (status `pending`, `created_at` now).
 #[derive(Debug, Clone)]
 pub struct NewTransaction {
@@ -129,7 +152,7 @@ pub(crate) fn row_to_transaction(row: &Row) -> rusqlite::Result<PendingTransacti
 }
 
 /// JavaScript `parseInt(value, 10)` for the stored bump percentage.
-fn parse_int(value: &str) -> Option<i64> {
+pub fn parse_int(value: &str) -> Option<i64> {
     let s = value.trim_start();
     let (sign, digits) = match s.strip_prefix('-') {
         Some(rest) => (-1, rest),
@@ -252,6 +275,207 @@ impl Storage {
                 params![now_secs(), hash],
             )?;
             Ok(())
+        })
+        .await
+    }
+
+    /// Show a hidden transaction again.
+    pub async fn restore_transaction(&self, hash: &str) -> Result<()> {
+        let hash = hash.to_string();
+        self.with(move |c| {
+            c.execute(
+                "UPDATE PendingTransactions SET deleted_at = NULL WHERE hash = ?",
+                [hash],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Hidden transactions, most recently hidden first, optionally of one
+    /// sender.
+    pub async fn get_hidden_transactions(
+        &self,
+        address: Option<String>,
+    ) -> Result<Vec<PendingTransaction>> {
+        self.with(move |c| {
+            let mut sql =
+                String::from("SELECT * FROM PendingTransactions WHERE deleted_at IS NOT NULL");
+            let mut params: Vec<String> = vec![];
+            if let Some(address) = address.filter(|a| !a.is_empty()) {
+                sql.push_str(" AND from_address = ?");
+                params.push(address.to_lowercase());
+            }
+            sql.push_str(" ORDER BY deleted_at DESC");
+            let mut stmt = c.prepare(&sql)?;
+            stmt.query_map(rusqlite::params_from_iter(params), row_to_transaction)?
+                .collect()
+        })
+        .await
+    }
+
+    /// Pending transactions (status `pending` unless the filter names one),
+    /// oldest first.
+    pub async fn get_pending_transactions(
+        &self,
+        filter: TransactionFilter,
+    ) -> Result<Vec<PendingTransaction>> {
+        self.query_transactions(filter, true).await
+    }
+
+    /// Every status unless the filter names one, oldest first.
+    pub async fn get_transaction_history(
+        &self,
+        filter: TransactionFilter,
+    ) -> Result<Vec<PendingTransaction>> {
+        self.query_transactions(filter, false).await
+    }
+
+    async fn query_transactions(
+        &self,
+        filter: TransactionFilter,
+        default_to_pending: bool,
+    ) -> Result<Vec<PendingTransaction>> {
+        self.with(move |c| {
+            let mut sql = String::from("SELECT * FROM PendingTransactions WHERE 1=1");
+            let mut params: Vec<rusqlite::types::Value> = vec![];
+            if let Some(status) = filter.status.filter(|s| !s.is_empty()) {
+                sql.push_str(" AND status = ?");
+                params.push(status.into());
+            } else if default_to_pending {
+                sql.push_str(" AND status = 'pending'");
+            }
+            // hidden transactions are left out unless asked for
+            if !filter.include_hidden {
+                sql.push_str(" AND deleted_at IS NULL");
+            }
+            if let Some(from) = filter.from.filter(|f| !f.is_empty()) {
+                sql.push_str(" AND from_address = ?");
+                params.push(from.to_lowercase().into());
+            }
+            // effective gas price compared as a 64-bit INTEGER, as TypeScript
+            if let Some(min) = filter.min_gas_price {
+                sql.push_str(
+                    r#" AND CAST(COALESCE(gas_price, max_fee_per_gas, "0") AS INTEGER) >= CAST(? AS INTEGER)"#,
+                );
+                params.push(min.to_string().into());
+            }
+            if let Some(max) = filter.max_gas_price {
+                sql.push_str(
+                    r#" AND CAST(COALESCE(gas_price, max_fee_per_gas, "0") AS INTEGER) <= CAST(? AS INTEGER)"#,
+                );
+                params.push(max.to_string().into());
+            }
+            sql.push_str(" ORDER BY created_at ASC");
+            let limit = filter.limit.filter(|l| *l != 0);
+            let offset = filter.offset.filter(|o| *o != 0);
+            if let Some(limit) = limit {
+                sql.push_str(" LIMIT ?");
+                params.push(limit.into());
+            } else if offset.is_some() {
+                // OFFSET requires LIMIT in SQLite; -1 means unlimited
+                sql.push_str(" LIMIT -1");
+            }
+            if let Some(offset) = offset {
+                sql.push_str(" OFFSET ?");
+                params.push(offset.into());
+            }
+            let mut stmt = c.prepare(&sql)?;
+            stmt.query_map(rusqlite::params_from_iter(params), row_to_transaction)?
+                .collect()
+        })
+        .await
+    }
+
+    pub async fn remove_transaction(&self, hash: &str) -> Result<()> {
+        let hash = hash.to_string();
+        self.with(move |c| {
+            c.execute("DELETE FROM PendingTransactions WHERE hash = ?", [hash])?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Delete every pending transaction (hidden ones included); history stays.
+    pub async fn clear_pending(&self) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM PendingTransactions WHERE status = 'pending'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Counts by status (hidden transactions included).
+    pub async fn get_stats(&self) -> Result<MempoolStats> {
+        self.with(|c| {
+            let mut by_status = std::collections::HashMap::<String, i64>::new();
+            let mut stmt =
+                c.prepare("SELECT status, COUNT(*) as count FROM PendingTransactions GROUP BY status")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (status, count) = row?;
+                if let Some(status) = status {
+                    by_status.insert(status, count);
+                }
+            }
+            let oldest_pending: Option<i64> = c
+                .query_row(
+                    "SELECT created_at FROM PendingTransactions WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let unique_senders: i64 = c.query_row(
+                "SELECT COUNT(DISTINCT from_address) as count FROM PendingTransactions WHERE status = 'pending'",
+                [],
+                |r| r.get(0),
+            )?;
+            let get = |k: &str| by_status.get(k).copied().unwrap_or(0);
+            Ok(MempoolStats {
+                total_pending: get("pending"),
+                total_forwarded: get("forwarded"),
+                total_dropped: get("dropped") + get("replaced"),
+                oldest_pending,
+                unique_senders,
+            })
+        })
+        .await
+    }
+
+    /// Pending transactions sharing a sender and nonce, keyed
+    /// `<from>:<nonce>`.
+    pub async fn get_nonce_conflicts(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT from_address, nonce, GROUP_CONCAT(hash) as hashes
+                 FROM PendingTransactions
+                 WHERE status = 'pending'
+                 GROUP BY from_address, nonce
+                 HAVING COUNT(*) > 1",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            let mut conflicts = std::collections::BTreeMap::new();
+            for row in rows {
+                let (from, nonce, hashes) = row?;
+                conflicts.insert(
+                    format!("{from}:{nonce}"),
+                    hashes.split(',').map(str::to_string).collect(),
+                );
+            }
+            Ok(conflicts)
         })
         .await
     }

@@ -18,12 +18,7 @@ fn manager<'a>(
     upstream: &'a Upstream,
     node: &'a FakeNode,
 ) -> MempoolManager<'a> {
-    MempoolManager {
-        storage,
-        upstream,
-        target_url: &node.url,
-        chain_identity: None,
-    }
+    MempoolManager::new(storage, upstream, &node.url, None)
 }
 
 fn legacy(nonce: u64, gas_price: f64) -> String {
@@ -172,10 +167,7 @@ async fn refuses_a_transaction_for_another_chain_than_the_guard_reports() {
     let (s, u, n) = setup().await;
     let guard =
         crate::chain::ChainIdentityGuard::new(crate::chain::GuardOptions::new(u.clone(), 2000));
-    let m = MempoolManager {
-        chain_identity: Some(&guard),
-        ..manager(&s, &u, &n)
-    };
+    let m = MempoolManager::new(&s, &u, &n.url, Some(&guard));
     let raw = signed_transaction(TxParams {
         chain_id: 1,
         gas_price: Some(gwei(1.0)),
@@ -187,4 +179,148 @@ async fn refuses_a_transaction_for_another_chain_than_the_guard_reports() {
         "Transaction is for chain 1, upstream is chain 31337"
     );
     assert_eq!(n.raw_transactions_received(), 0);
+}
+
+// === forceInclude ===
+
+async fn held(s: &Storage, u: &Upstream, n: &FakeNode, nonce: u64) -> String {
+    s.set_auto_forward(false).await.unwrap();
+    let response = reply_json(
+        manager(s, u, n)
+            .process_transaction(&legacy(nonce, 10.0), json!(1))
+            .await,
+    );
+    response["result"].as_str().unwrap().to_string()
+}
+
+const ZERO_HASH: &str = "0x0000000000000000000000000000000000000000000000000000000000000000";
+
+#[tokio::test]
+async fn force_include_forwards_a_pending_transaction() {
+    let (s, u, n) = setup().await;
+    let hash = held(&s, &u, &n, 200).await;
+    assert_eq!(manager(&s, &u, &n).force_include(&hash, None).await, Ok(()));
+    assert_eq!(status(&s, &hash).await, "forwarded");
+}
+
+#[tokio::test]
+async fn force_include_returns_error_for_non_existent_transaction() {
+    let (s, u, n) = setup().await;
+    let error = manager(&s, &u, &n)
+        .force_include(ZERO_HASH, None)
+        .await
+        .unwrap_err();
+    assert!(error.message().contains("not found"));
+}
+
+#[tokio::test]
+async fn force_include_returns_error_for_already_forwarded_transaction() {
+    let (s, u, n) = setup().await;
+    let hash = held(&s, &u, &n, 201).await;
+    let m = manager(&s, &u, &n);
+    m.force_include(&hash, None).await.unwrap();
+    let error = m.force_include(&hash, None).await.unwrap_err();
+    assert!(error.message().contains("already forwarded"));
+}
+
+// === dropTransaction ===
+
+#[tokio::test]
+async fn drops_a_pending_transaction() {
+    let (s, u, n) = setup().await;
+    let hash = held(&s, &u, &n, 300).await;
+    assert!(
+        manager(&s, &u, &n)
+            .drop_transaction(&hash, Some("Test drop".into()))
+            .await
+            .unwrap()
+    );
+    let tx = s.get_transaction(&hash, false).await.unwrap().unwrap();
+    assert_eq!(tx.status, "dropped");
+    assert_eq!(tx.drop_reason.as_deref(), Some("Test drop"));
+}
+
+#[tokio::test]
+async fn drop_returns_false_for_non_existent_transaction() {
+    let (s, u, n) = setup().await;
+    assert!(
+        !manager(&s, &u, &n)
+            .drop_transaction(ZERO_HASH, None)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn drop_returns_false_for_already_processed_transaction() {
+    let (s, u, n) = setup().await;
+    let hash = held(&s, &u, &n, 301).await;
+    let m = manager(&s, &u, &n);
+    m.force_include(&hash, None).await.unwrap();
+    assert!(!m.drop_transaction(&hash, None).await.unwrap());
+}
+
+// === flushPending ===
+
+#[tokio::test]
+async fn flush_forwards_all_pending_transactions_in_nonce_order() {
+    let (s, u, n) = setup().await;
+    let mut hashes = vec![];
+    for nonce in [402, 401, 400] {
+        hashes.push(held(&s, &u, &n, nonce).await);
+    }
+    let (forwarded, failed) = manager(&s, &u, &n).flush_pending().await.unwrap();
+    assert_eq!((forwarded, failed), (3, 0));
+    for hash in &hashes {
+        assert_eq!(status(&s, hash).await, "forwarded");
+    }
+    // in nonce order
+    let sent: Vec<String> = n
+        .received
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r["method"] == "eth_sendRawTransaction")
+        .map(|r| r["params"][0].as_str().unwrap().to_string())
+        .collect();
+    let nonces: Vec<u64> = sent
+        .iter()
+        .map(|raw| {
+            crate::mempool::decoder::decode_raw_transaction(raw)
+                .unwrap()
+                .nonce
+        })
+        .collect();
+    assert_eq!(nonces, vec![400, 401, 402]);
+}
+
+#[tokio::test]
+async fn flush_returns_counts_of_forwarded_and_failed() {
+    let (s, u, n) = setup().await;
+    held(&s, &u, &n, 500).await;
+    let (forwarded, failed) = manager(&s, &u, &n).flush_pending().await.unwrap();
+    assert_eq!(forwarded + failed, 1);
+}
+
+// === hide / restore (manager) ===
+
+#[tokio::test]
+async fn hide_and_restore_check_the_transaction_state() {
+    let (s, u, n) = setup().await;
+    let hash = held(&s, &u, &n, 600).await;
+    let m = manager(&s, &u, &n);
+    assert_eq!(
+        m.restore_transaction(&hash).await.unwrap(),
+        Err("Transaction is not hidden".into())
+    );
+    assert_eq!(m.hide_transaction(&hash).await.unwrap(), Ok(()));
+    assert_eq!(
+        m.hide_transaction(&hash).await.unwrap(),
+        Err("Transaction already hidden".into())
+    );
+    assert_eq!(m.restore_transaction(&hash).await.unwrap(), Ok(()));
+    assert_eq!(
+        m.hide_transaction(ZERO_HASH).await.unwrap(),
+        Err(format!("Transaction {ZERO_HASH} not found"))
+    );
 }

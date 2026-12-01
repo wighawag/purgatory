@@ -68,7 +68,6 @@ impl RpcRequest {
 /// Parse and validate, with the TypeScript server's errors: `-32700` for
 /// invalid JSON, `-32600` when `jsonrpc` is not "2.0" or `method` is missing
 /// (a batch array is refused this way too, with id `null`).
-#[allow(clippy::result_large_err)]
 fn parse(body: &[u8]) -> Result<RpcRequest, Response> {
     let raw: Value = serde_json::from_slice(body).map_err(|_| {
         json_response(
@@ -129,12 +128,12 @@ pub async fn handle(State(state): State<AppState>, body: Bytes) -> Response {
         );
     }
 
-    let mempool = MempoolManager {
-        storage: &state.storage,
-        upstream: &state.upstream,
-        target_url: &target_url,
-        chain_identity: Some(&state.chain_identity),
-    };
+    let mempool = MempoolManager::new(
+        &state.storage,
+        &state.upstream,
+        &target_url,
+        Some(&state.chain_identity),
+    );
 
     match request.method.as_deref() {
         Some("eth_sendRawTransaction") => {

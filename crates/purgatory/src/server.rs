@@ -11,7 +11,7 @@ use crate::chain::{ChainIdentityGuard, GuardOptions};
 use crate::config::Config;
 use crate::storage::Storage;
 use crate::upstream::Upstream;
-use crate::{admin, cors, health, rpc};
+use crate::{admin, api, cors, health, rpc};
 
 pub struct App {
     pub config: Config,
@@ -73,10 +73,16 @@ pub fn router(state: AppState) -> Router {
         .route("/rpc", post(rpc::handle))
         .route("/health", get(health::health))
         .route("/health/upstream", get(health::upstream))
+        .nest("/api/mempool", api::routes())
+        .route("/api/admin/reset-db", post(admin::reset_db))
         .route(
             "/api/admin/check-chain-identity",
             post(admin::check_chain_identity),
         )
+        .route("/api/admin/setup-db", post(admin::setup_db))
+        .route("/api/admin/tx/hide", post(admin::hide_tx))
+        .route("/api/admin/tx/restore", post(admin::restore_tx))
+        .route("/api/admin/tx/hidden", get(admin::hidden_txs))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         .layer(axum::middleware::from_fn(cors::cors))

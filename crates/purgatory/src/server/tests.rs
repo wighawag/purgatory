@@ -127,3 +127,22 @@ async fn refuses_a_transaction_but_lets_reads_through_when_the_node_identity_can
         .unwrap();
     assert_eq!(held, 0);
 }
+
+#[tokio::test]
+async fn reset_db_is_refused_when_dev_is_false_and_allowed_when_unset() {
+    let env = [("DEV".to_string(), "false".to_string())].into();
+    let refused =
+        Config::try_resolve(["purgatory", "--rpc-url", "http://127.0.0.1:9"], &env).unwrap();
+    let storage = memory_storage().await;
+    storage.set_auto_forward(false).await.unwrap();
+    let app = router(AppState::new(refused, storage.clone()));
+    let (status, body) = call(&app, "/api/admin/reset-db", json!({})).await;
+    assert_eq!(status, 500);
+    assert_eq!(body["success"], false);
+    assert!(!storage.is_auto_forward().await.unwrap());
+
+    let app = router(AppState::new(config("http://127.0.0.1:9"), storage.clone()));
+    let (status, body) = call(&app, "/api/admin/reset-db", json!({})).await;
+    assert_eq!((status, body), (200, json!({"success": true})));
+    assert!(storage.is_auto_forward().await.unwrap());
+}
