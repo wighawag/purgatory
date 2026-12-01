@@ -13,8 +13,11 @@ installers = ["npm"]
 targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
 # Where to host releases
 hosting = "github"
-# Publish the npm installer package (`purgatory`) when a release is tagged
-publish-jobs = ["npm"]
+# Publish the npm installer package (`purgatory`) when a release is tagged,
+# with npm trusted publishing (OIDC, no token): see
+# .github/workflows/publish-npm.yml
+publish-jobs = ["./publish-npm"]
+github-custom-job-permissions = { "publish-npm" = { id-token = "write", contents = "read" } }
 # Build the dashboard (web/, pnpm) before cargo on every build runner, so
 # release binaries embed it
 github-build-setup = "../build-setup.yml"
