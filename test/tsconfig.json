@@ -1,0 +1,13 @@
+{
+	"compilerOptions": {
+		"strict": true,
+		"target": "ESNext",
+		"module": "NodeNext",
+		"lib": ["ESNext", "dom"],
+		"moduleResolution": "NodeNext",
+		"skipLibCheck": true,
+		"noEmit": true
+	},
+	"include": ["**/*.ts"],
+	"exclude": ["node_modules"]
+}

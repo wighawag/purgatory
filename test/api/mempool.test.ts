@@ -1,19 +1,18 @@
-import {describe, it, expect, beforeAll, beforeEach} from 'vitest';
-import {createServer} from '../../src/index.js';
-import {createTestDatabase} from '../utils/db.js';
-import {setupTestEnvironment, TEST_RECIPIENT} from '../setup.js';
-import {MempoolStorage} from '../../src/storage/mempool.js';
-import {createSignedTransaction} from '../utils/tx.js';
+import {describe, it, expect, beforeAll, beforeEach, afterEach} from 'vitest';
+import {setupTestEnvironment, TEST_RECIPIENT} from '../fixtures/setup.js';
+import {createSignedTransaction} from '../fixtures/tx.js';
+import {startPurgatory, type Purgatory} from '../harness/purgatory.js';
+import type {TestStorage} from '../harness/storage.js';
 import {parseGwei, parseEther, type Address, type Hash} from 'viem';
-import type {RemoteSQL} from 'remote-sql';
-import type {Env} from '../../src/env.js';
 
 describe('Mempool Management API', () => {
 	let chainId: number;
 	let rpcUrl: string;
-	let db: RemoteSQL;
-	let storage: MempoolStorage;
-	let app: ReturnType<typeof createServer>;
+	let purgatory: Purgatory;
+	let storage: TestStorage;
+	// the purgatory process under test, addressed by path as the in-process
+	// suite addressed its Hono app
+	let app: {request(path: string, init?: RequestInit): Promise<Response>};
 
 	beforeAll(async () => {
 		const ctx = await setupTestEnvironment();
@@ -22,13 +21,13 @@ describe('Mempool Management API', () => {
 	});
 
 	beforeEach(async () => {
-		db = await createTestDatabase();
-		storage = new MempoolStorage(db);
+		purgatory = await startPurgatory({rpcUrl});
+		storage = purgatory.storage;
+		app = purgatory;
+	});
 
-		app = createServer({
-			getDB: () => db,
-			getEnv: () => ({RPC_URL: rpcUrl}) as Env,
-		});
+	afterEach(async () => {
+		await purgatory?.stop();
 	});
 
 	// Helper to add a pending transaction

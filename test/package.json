@@ -1,0 +1,18 @@
+{
+	"name": "purgatory-acceptance",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"devDependencies": {
+		"@types/node": "^25.5.0",
+		"prettier": "^3.8.1",
+		"prool": "^0.2.4",
+		"viem": "^2.47.6",
+		"vitest": "^4.1.2"
+	},
+	"scripts": {
+		"test": "vitest run",
+		"format": "prettier --write .",
+		"format:check": "prettier --check ."
+	}
+}

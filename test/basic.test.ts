@@ -3,7 +3,7 @@ import {
 	getTestContext,
 	setupTestEnvironment,
 	teardownTestEnvironment,
-} from './setup';
+} from './fixtures/setup.js';
 import {parseEther} from 'viem';
 
 describe('Basic test', () => {

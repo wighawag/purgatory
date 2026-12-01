@@ -6,7 +6,7 @@ import { RemoteLibSQL } from "remote-sql-libsql";
 import { createClient } from "@libsql/client";
 import fs from "node:fs";
 import path from "node:path";
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import { loadEnv } from "ldenv";
 
 const __dirname = import.meta.dirname;
@@ -33,7 +33,14 @@ async function main() {
     .option("-p, --port <port>", "port to listen on", "2000")
     .option("--db <sqlite.db>", "path to sqlite db file")
     .option("--rpc-url <url>", "RPC URL for the Ethereum node to proxy to")
-    .option("--reset-db", "whether to reset the db");
+    .option("--reset-db", "whether to reset the db")
+    // For tests: how long a chain identity check is trusted (default 2000).
+    .addOption(
+      new Option(
+        "--chain-recheck-interval-ms <ms>",
+        "chain identity recheck interval",
+      ).hideHelp(),
+    );
 
   program.parse(process.argv);
 
@@ -42,6 +49,7 @@ async function main() {
     rpcUrl?: string;
     resetDb?: boolean;
     db?: string;
+    chainRecheckIntervalMs?: string;
   };
 
   const options: Options = program.opts();
@@ -66,6 +74,9 @@ async function main() {
   const app = createServer<NodeJSEnv>({
     getDB: () => remoteSQL,
     getEnv: () => env,
+    chainIdentity: options.chainRecheckIntervalMs
+      ? { recheckIntervalMs: parseInt(options.chainRecheckIntervalMs) }
+      : undefined,
   });
 
   console.log(`setting up db...`);

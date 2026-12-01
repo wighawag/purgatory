@@ -19,11 +19,11 @@ A top-level `test/` pnpm workspace package holding purgatory's API-level tests, 
 
 ## Acceptance criteria
 
-- [ ] `pnpm test:acceptance` is green against the TypeScript CLI, with the same number of cases as the in-process suites it replaces (no case dropped or weakened).
-- [ ] `PURGATORY_CMD` selects the binary under test; the harness appends `--port`, `--db`, `--rpc-url` and per-test args itself.
-- [ ] Every database file is created in a temp dir made by the test and removed after it; nothing is written inside the repo; a check after the run asserts no `*.db` file appeared in the repo tree.
-- [ ] No purgatory or anvil process is left running after the suite (also on test failure).
-- [ ] The in-process copies of the ported suites are removed from `packages/server/test`; the remaining `packages/server` tests still pass.
+- [x] `pnpm test:acceptance` is green against the TypeScript CLI, with the same number of cases as the in-process suites it replaces (no case dropped or weakened).
+- [x] `PURGATORY_CMD` selects the binary under test; the harness appends `--port`, `--db`, `--rpc-url` and per-test args itself.
+- [x] Every database file is created in a temp dir made by the test and removed after it; nothing is written inside the repo; a check after the run asserts no `*.db` file appeared in the repo tree.
+- [x] No purgatory or anvil process is left running after the suite (also on test failure).
+- [x] The in-process copies of the ported suites are removed from `packages/server/test`; the remaining `packages/server` tests still pass.
 
 ## Blocked by
 
@@ -40,3 +40,13 @@ Run `pnpm install` at the repo root first. `anvil` is on PATH. Keep commands bou
 FIRST, check this task against current reality (it is a launch snapshot and may have DRIFTED): do the files and options named here still exist with the assumed shape? If not, stop and report the discrepancy instead of building on a stale premise.
 
 RECORD non-obvious in-scope decisions in a `## Decisions` block at the end of your final report (see `work/protocol/WORK-CONTRACT.md`, "Where a BUILDER's RATIONALE lives").
+
+## Decisions
+
+- One purgatory process per test case (started in `beforeEach`, stopped in `afterEach`), each on a fresh temp-dir db, because the in-process suites made a fresh db per case. Costs about 0.1 s per case with the TypeScript CLI; the whole suite (45 cases) runs in about 6 s.
+- The process runs with a temp dir as its working directory and without `RPC_URL`/`DB` from the caller's environment, so neither a repo `.env` nor the developer's shell changes what is tested.
+- Leftover processes have two backstops beyond `afterEach`: an `exit` hook in the worker, and a global setup (`test/harness/no-leftovers.ts`) that records every started process group in a temp registry and kills whatever is still recorded at the end of the run (verified with a deliberately failing test that never stopped its process).
+- The "db reset" log assertions of the restart suite now filter the process output for lines starting with `chain identity changed (`; the startup line `chain identity: ...` is not counted. Same assertions, different capture channel.
+- Fixtures (`prool`, `tx.ts`, `data.ts`, `setup.ts`, `helpers.ts`) were COPIED into `test/fixtures/`, not moved: the logic-level suites that stay in `packages/server` still import them. `chain/node.ts` was moved (only the restart suite used it). `helpers.ts` was reduced to `getChain` over `fetch`, dropping the `eip-1193` and `remote-procedure-call` dependencies; nothing else in it was used.
+- `pnpm-workspace.yaml` gained an `allowBuilds` block (pnpm 11 refuses to run without one): `esbuild: true`, everything else `false`.
+- `test:acceptance` always builds the TypeScript CLI first (`build:ts-cli`), even when `PURGATORY_CMD` points elsewhere; `pnpm --filter purgatory-acceptance test` skips that build (documented in `test/README.md`).

@@ -1,5 +1,5 @@
 import {spawn, type ChildProcess} from 'node:child_process';
-import {RPC_PORT} from '../prool/url.js';
+import {RPC_PORT} from './prool/url.js';
 
 // A dev node that the tests can stop and replace behind a running purgatory,
 // always on the same URL (the node pane restarted alone).
