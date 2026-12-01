@@ -97,6 +97,17 @@ export async function fetchChainIdentity(
 type CacheEntry = {
 	identity: ChainIdentity;
 	checkedAt: number;
+	generation: number;
+};
+
+type FailureEntry = {
+	error: UpstreamUnavailableError;
+	failedAt: number;
+};
+
+type RunningCheck = {
+	promise: Promise<ChainIdentityCheck>;
+	generation: number;
 };
 
 // Keeps purgatory's db bound to the chain its upstream serves.
@@ -108,15 +119,23 @@ type CacheEntry = {
 // transactions and history) and the new identity is stored.
 export class ChainIdentityGuard {
 	private readonly recheckIntervalMs: number;
+	private readonly failureBackoffMs: number;
 	private readonly log: (message: string) => void;
 	private readonly now: () => number;
 	private readonly fetchIdentity: (targetUrl: string) => Promise<ChainIdentity>;
 	private readonly cache = new Map<string, CacheEntry>();
-	private readonly inFlight = new Map<string, Promise<ChainIdentityCheck>>();
+	private readonly failures = new Map<string, FailureEntry>();
+	private readonly running = new Map<string, RunningCheck>();
+	// Bumped by `invalidate`: a check started before it neither fills the
+	// cache nor serves callers that come after it.
+	private generation = 0;
 
 	constructor(options?: ChainIdentityOptions) {
 		this.recheckIntervalMs =
 			options?.recheckIntervalMs ?? DEFAULT_RECHECK_INTERVAL_MS;
+		// A failed read is not retried for this long by cached callers, so a
+		// rate-limited or down upstream is not asked twice more per request.
+		this.failureBackoffMs = Math.min(this.recheckIntervalMs, 1000);
 		this.log = options?.log ?? ((message) => console.log(message));
 		this.now = options?.now ?? (() => Date.now());
 		this.fetchIdentity = options?.fetchIdentity ?? fetchChainIdentity;
@@ -126,6 +145,7 @@ export class ChainIdentityGuard {
 	// the node again. Called after an upstream error and after an explicit
 	// db reset.
 	invalidate(targetUrl?: string): void {
+		this.generation++;
 		if (targetUrl === undefined) {
 			this.cache.clear();
 		} else {
@@ -143,56 +163,92 @@ export class ChainIdentityGuard {
 	): Promise<ChainIdentityCheck> {
 		if (!options?.fresh) {
 			const cached = this.cache.get(targetUrl);
-			if (cached && this.now() - cached.checkedAt < this.recheckIntervalMs) {
+			if (
+				cached &&
+				cached.generation === this.generation &&
+				this.now() - cached.checkedAt < this.recheckIntervalMs
+			) {
 				return {identity: cached.identity, reset: false};
+			}
+			const failure = this.failures.get(targetUrl);
+			if (failure && this.now() - failure.failedAt < this.failureBackoffMs) {
+				throw failure.error;
 			}
 		}
 
-		// One check at a time per upstream: concurrent requests share it, so a
-		// changed identity wipes the db once.
-		const running = this.inFlight.get(targetUrl);
-		if (running) {
-			return running;
+		// Concurrent callers share one check (one wipe), unless the upstream
+		// was invalidated since it started: its answer may be the old node's.
+		const running = this.running.get(targetUrl);
+		if (running && running.generation === this.generation) {
+			return running.promise;
 		}
-		const check = this.check(storage, targetUrl).finally(() => {
-			this.inFlight.delete(targetUrl);
-		});
-		this.inFlight.set(targetUrl, check);
-		return check;
+		const entry: RunningCheck = {
+			generation: this.generation,
+			promise: this.check(storage, targetUrl, this.generation).finally(() => {
+				if (this.running.get(targetUrl) === entry) {
+					this.running.delete(targetUrl);
+				}
+			}),
+		};
+		this.running.set(targetUrl, entry);
+		return entry.promise;
 	}
 
 	private async check(
 		storage: MempoolStorage,
 		targetUrl: string,
+		generation: number,
+		attempt: number = 0,
 	): Promise<ChainIdentityCheck> {
 		let identity: ChainIdentity;
 		try {
 			identity = await this.fetchIdentity(targetUrl);
 		} catch (error) {
-			this.invalidate(targetUrl);
-			throw error instanceof UpstreamUnavailableError
-				? error
-				: new UpstreamUnavailableError(
-						error instanceof Error ? error.message : String(error),
-						{cause: error},
-					);
+			const unavailable =
+				error instanceof UpstreamUnavailableError
+					? error
+					: new UpstreamUnavailableError(
+							error instanceof Error ? error.message : String(error),
+							{cause: error},
+						);
+			this.cache.delete(targetUrl);
+			this.failures.set(targetUrl, {
+				error: unavailable,
+				failedAt: this.now(),
+			});
+			throw unavailable;
+		}
+		this.failures.delete(targetUrl);
+
+		// Invalidated while asking: the answer may be the replaced node's.
+		// Never let it touch the db; ask again (bounded).
+		if (generation !== this.generation && attempt < 3) {
+			return this.check(storage, targetUrl, this.generation, attempt + 1);
 		}
 
 		const current = formatChainIdentity(identity);
 		const stored = await storage.getState(CHAIN_IDENTITY_KEY);
 		let reset = false;
-		if (stored !== current) {
-			if (stored !== null) {
-				await storage.reset();
-				reset = true;
-				this.log(`chain identity changed (${stored} to ${current}): db reset`);
-			}
+		if (stored === null) {
 			// A db without a stored identity (new, just reset, or written by an
 			// older purgatory) adopts the node's identity as is.
 			await storage.setState(CHAIN_IDENTITY_KEY, current);
+		} else if (stored !== current) {
+			// Claim the change first, so that of several checks sharing this db
+			// (another isolate, a concurrent check) only one wipes it.
+			if (
+				await storage.compareAndSetState(CHAIN_IDENTITY_KEY, stored, current)
+			) {
+				await storage.reset();
+				await storage.setState(CHAIN_IDENTITY_KEY, current);
+				reset = true;
+				this.log(`chain identity changed (${stored} to ${current}): db reset`);
+			}
 		}
 
-		this.cache.set(targetUrl, {identity, checkedAt: this.now()});
+		if (generation === this.generation) {
+			this.cache.set(targetUrl, {identity, checkedAt: this.now(), generation});
+		}
 		return {identity, reset};
 	}
 }

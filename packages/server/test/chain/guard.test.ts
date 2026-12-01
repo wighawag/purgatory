@@ -10,6 +10,8 @@ import {
 } from '../../src/chain/identity.js';
 import {createServer} from '../../src/index.js';
 import type {Env} from '../../src/env.js';
+import {RPC_URL} from '../prool/url.js';
+import {createSignedTransaction} from '../utils/tx.js';
 
 const A: ChainIdentity = {chainId: 31337, genesisHash: '0xaaaa'};
 const A_NEW_GENESIS: ChainIdentity = {chainId: 31337, genesisHash: '0xbbbb'};
@@ -53,10 +55,11 @@ describe('ChainIdentityGuard', () => {
 			log: (m) => logs.push(m),
 			fetchIdentity: async () => {
 				fetches++;
-				// let concurrent callers pile up
+				// the node answers now; let concurrent callers pile up meanwhile
+				const answer = upstream;
 				await new Promise((r) => setTimeout(r, 5));
-				if (upstream instanceof Error) throw upstream;
-				return upstream;
+				if (answer instanceof Error) throw answer;
+				return answer;
 			},
 		});
 	});
@@ -131,11 +134,67 @@ describe('ChainIdentityGuard', () => {
 		await expect(guard.ensure(storage, 'url', {fresh: true})).rejects.toThrow(
 			UpstreamUnavailableError,
 		);
-		// within the interval, yet asked again: the error dropped the cache
+		// within the recheck interval, yet asked again once the failure
+		// backoff (1s) is over: the error dropped the cache
 		upstream = A_NEW_GENESIS;
+		clock += 1000;
 		const check = await guard.ensure(storage, 'url');
 		expect(check.reset).toBe(true);
 		expect(fetches).toBe(3);
+	});
+
+	it('does not ask a failing node again within the failure backoff, unless fresh', async () => {
+		upstream = new Error('429');
+		await expect(guard.ensure(storage, 'url')).rejects.toThrow('429');
+		clock += 999;
+		await expect(guard.ensure(storage, 'url')).rejects.toThrow('429');
+		expect(fetches).toBe(1);
+		await expect(guard.ensure(storage, 'url', {fresh: true})).rejects.toThrow(
+			'429',
+		);
+		expect(fetches).toBe(2);
+	});
+
+	it('does not serve a check started before an invalidation', async () => {
+		await guard.ensure(storage, 'url');
+		const old = guard.ensure(storage, 'url', {fresh: true});
+		// the node is replaced while that check is in flight
+		upstream = A_NEW_GENESIS;
+		guard.invalidate('url');
+		const after = await guard.ensure(storage, 'url', {fresh: true});
+		// the older check asks again instead of using the old node's answer
+		expect((await old).identity).toEqual(A_NEW_GENESIS);
+		expect(fetches).toBe(4);
+		expect(after.identity).toEqual(A_NEW_GENESIS);
+		expect(await storage.getState(CHAIN_IDENTITY_KEY)).toBe('31337:0xbbbb');
+		expect(logs).toHaveLength(1);
+		// and the older answer did not refill the cache
+		const cached = await guard.ensure(storage, 'url');
+		expect(cached.identity).toEqual(A_NEW_GENESIS);
+	});
+
+	it('does not wipe again a db another guard already moved to the new chain (isolates)', async () => {
+		await guard.ensure(storage, 'url');
+		// another isolate saw the change first: wiped, stored the new identity
+		// and accepted a transaction on the new chain
+		await storage.reset();
+		await storage.setState(CHAIN_IDENTITY_KEY, '31337:0xbbbb');
+		await addHeldTransaction(storage, '0x01');
+
+		// this guard read the old identity just before that
+		class StaleRead extends MempoolStorage {
+			async getState(key: Parameters<MempoolStorage['getState']>[0]) {
+				return key === CHAIN_IDENTITY_KEY
+					? '31337:0xaaaa'
+					: super.getState(key);
+			}
+		}
+		upstream = A_NEW_GENESIS;
+		const check = await guard.ensure(new StaleRead(db), 'url', {fresh: true});
+
+		expect(check).toEqual({identity: A_NEW_GENESIS, reset: false});
+		expect(await storage.getPendingTransactions()).toHaveLength(1);
+		expect(logs).toEqual([]);
 	});
 
 	it('shares one check between concurrent callers (one wipe)', async () => {
@@ -186,26 +245,36 @@ describe('chain identity in the server', () => {
 		expect(fetches).toBe(2);
 	});
 
-	it('answers a JSON-RPC error when the node identity cannot be read', async () => {
+	it('refuses a transaction, but lets reads through, when the node identity cannot be read', async () => {
 		const db = await createTestDatabase();
 		const app = createServer({
 			getDB: () => db,
-			getEnv: () => ({RPC_URL: 'http://127.0.0.1:9'}) as Env,
-			chainIdentity: {log: () => {}},
+			// a live node (the shared test node), but its identity cannot be read
+			getEnv: () => ({RPC_URL}) as Env,
+			chainIdentity: {
+				log: () => {},
+				fetchIdentity: async () => {
+					throw new Error('429 Too Many Requests');
+				},
+			},
 		});
-		const res = await app.request('/rpc', {
-			method: 'POST',
-			headers: {'Content-Type': 'application/json'},
-			body: JSON.stringify({
-				jsonrpc: '2.0',
-				id: 7,
-				method: 'eth_blockNumber',
-				params: [],
-			}),
-		});
-		expect(res.status).toBe(502);
-		const json = (await res.json()) as {id: number; error: {message: string}};
+		const call = (method: string, params: unknown[] = []) =>
+			app.request('/rpc', {
+				method: 'POST',
+				headers: {'Content-Type': 'application/json'},
+				body: JSON.stringify({jsonrpc: '2.0', id: 7, method, params}),
+			});
+
+		const read = await call('eth_chainId');
+		expect(read.status).toBe(200);
+		expect(((await read.json()) as {result: string}).result).toBe('0x7a69');
+
+		const raw = await createSignedTransaction({nonce: 0, chainId: 31337});
+		const sent = await call('eth_sendRawTransaction', [raw]);
+		expect(sent.status).toBe(502);
+		const json = (await sent.json()) as {id: number; error: {message: string}};
 		expect(json.id).toBe(7);
-		expect(json.error.message).toMatch(/^Upstream unavailable/);
+		expect(json.error.message).toMatch(/^Upstream unavailable: 429/);
+		expect(await new MempoolStorage(db).getTransactionHistory()).toEqual([]);
 	});
 });

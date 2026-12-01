@@ -50,17 +50,22 @@ export function getRpcAPI<CustomEnv extends Env>(
 
 			// Bind the db to the upstream's chain before reading or writing it
 			// (cached; a changed identity wipes the db, see ChainIdentityGuard).
+			// When the node cannot be asked, only accepting a transaction is
+			// refused: other requests go on as before (they reach the node or
+			// fail there).
 			try {
 				await config.chainIdentity.ensure(config.storage, targetUrl);
 			} catch (error) {
-				return c.json(
-					createJsonRpcError(
-						request.id ?? null,
-						-32603,
-						`Upstream unavailable: ${error instanceof Error ? error.message : String(error)}`,
-					),
-					502,
-				);
+				if (request.method === 'eth_sendRawTransaction') {
+					return c.json(
+						createJsonRpcError(
+							request.id ?? null,
+							-32603,
+							`Upstream unavailable: ${error instanceof Error ? error.message : String(error)}`,
+						),
+						502,
+					);
+				}
 			}
 			const proxyOptions = {
 				targetUrl,

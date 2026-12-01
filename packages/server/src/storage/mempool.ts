@@ -312,6 +312,22 @@ export class MempoolStorage {
 		await stmt.bind(key, value, Math.floor(Date.now() / 1000)).all();
 	}
 
+	// Set `key` to `value` only if it currently holds `expected`; true when
+	// this call changed it (an atomic claim across concurrent writers).
+	async compareAndSetState(
+		key: MempoolStateKey,
+		expected: string,
+		value: string,
+	): Promise<boolean> {
+		const stmt = this.db.prepare(
+			'UPDATE MempoolState SET value = ?, updated_at = ? WHERE key = ? AND value = ? RETURNING key',
+		);
+		const result = await stmt
+			.bind(value, Math.floor(Date.now() / 1000), key, expected)
+			.all<{key: string}>();
+		return result.results.length > 0;
+	}
+
 	// Convenience state methods
 	async getMinGasPrice(): Promise<bigint> {
 		const value = await this.getState('min_gas_price');

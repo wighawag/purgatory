@@ -212,6 +212,41 @@ describe('purgatory keyed by chain identity, node restarted behind it', () => {
 		expect(p.logs).toHaveLength(1);
 	});
 
+	it('keeps held transactions and forwards nothing while the node is down', async () => {
+		await node.start({timestamp: GENESIS_TIME});
+		const p = await startPurgatory(100);
+		await setAutoForward(p, false);
+		const held = await send(p, 0);
+		expect(held.error).toBeUndefined();
+		await node.stop();
+
+		const include = await p.app.request(`/api/mempool/include/${held.result}`, {
+			method: 'POST',
+		});
+		expect(include.status).toBe(502);
+		expect(((await include.json()) as any).error).toMatch(
+			/^Upstream unavailable/,
+		);
+
+		const batch = await p.app.request('/api/mempool/include-batch', {
+			method: 'POST',
+			headers: {'Content-Type': 'application/json'},
+			body: JSON.stringify({hashes: [held.result]}),
+		});
+		expect(batch.status).toBe(502);
+
+		const flush = await p.app.request('/api/mempool/flush', {method: 'POST'});
+		expect(((await flush.json()) as any).data).toEqual({
+			forwarded: 0,
+			failed: 1,
+		});
+
+		expect((await p.storage.getTransaction(held.result as any))?.status).toBe(
+			'pending',
+		);
+		expect(p.logs).toEqual([]);
+	});
+
 	it('refuses a transaction signed for another chain than the node', async () => {
 		await node.start({timestamp: GENESIS_TIME, chainId: 31338});
 		const p = await startPurgatory(100);

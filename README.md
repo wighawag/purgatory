@@ -45,9 +45,11 @@ Options:
 
 ### Chain identity
 
-The database belongs to one chain. Purgatory reads the upstream's identity (`eth_chainId` and block 0's hash) on start, before handling RPC requests and before forwarding held transactions, and stores it in `MempoolState` under `chain_identity`. The answer is cached for a few seconds and asked again after any upstream error, so a node replaced while purgatory runs is followed without restarting purgatory.
+The database belongs to one chain. Purgatory reads the upstream's identity (`eth_chainId` and block 0's hash) before handling RPC requests and before forwarding held transactions (the nodejs CLI also does it on start), and stores it in `MempoolState` under `chain_identity`. The answer is cached for 2 seconds and asked again after any upstream error, so a node replaced while purgatory runs is followed without restarting purgatory. Forwarding held transactions (`include`, `include-batch`, `flush`) always asks the node first, uncached.
 
-When the node turns out to serve another chain (another chain id, or the same id with a new genesis, as every hardhat restart is), purgatory wipes its database exactly as `--reset-db` does (held transactions and history), logs `chain identity changed (<old> to <new>): db reset` and stores the new identity. A database with no stored identity (new, or written by an older purgatory) adopts the node's identity as is. The check is always on: a held transaction for another chain can never be valid. Transactions signed for another chain id than the node's are refused, and are never forwarded.
+When the node turns out to serve another chain (another chain id, or the same id with a new genesis, as every hardhat restart is), purgatory wipes its database exactly as `--reset-db` does: held transactions, history and the mempool settings (auto-forward, minimum gas price, replacement mode) go back to their defaults. It logs `chain identity changed (<old> to <new>): db reset` and stores the new identity. A database with no stored identity (new, or written by an older purgatory) adopts the node's identity as is. The check is always on: a held transaction for another chain can never be valid. Transactions signed for another chain id than the node's are refused, and are never forwarded.
+
+When the node's identity cannot be read, `eth_sendRawTransaction` and forwarding held transactions fail (JSON-RPC error `Upstream unavailable`, HTTP 502) and held transactions stay held; other requests go to the node as before.
 
 With a persistent `--db`, `--reset-db` is therefore only needed to wipe a database on purpose.
 

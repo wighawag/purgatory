@@ -34,10 +34,17 @@ export class MempoolManager {
 		private chainIdentity?: ChainIdentityGuard,
 	) {}
 
+	// Set by an upstream error: the node may have been replaced, so a batch
+	// rechecks the identity before its next forward.
+	private upstreamErrorSeen = false;
+
 	private proxyOptions() {
 		return {
 			targetUrl: this.targetUrl,
-			onUpstreamError: () => this.chainIdentity?.invalidate(this.targetUrl),
+			onUpstreamError: () => {
+				this.upstreamErrorSeen = true;
+				this.chainIdentity?.invalidate(this.targetUrl);
+			},
 		};
 	}
 
@@ -48,6 +55,9 @@ export class MempoolManager {
 	): Promise<ChainIdentity | undefined> {
 		if (!this.chainIdentity) {
 			return undefined;
+		}
+		if (fresh) {
+			this.upstreamErrorSeen = false;
 		}
 		const {identity} = await this.chainIdentity.ensure(
 			this.storage,
@@ -195,20 +205,21 @@ export class MempoolManager {
 
 	// Force-include a pending transaction (can include hidden transactions)
 	// `identity`: an identity already checked fresh by the caller (one check
-	// for a batch); otherwise the upstream is asked now, since a held
-	// transaction must never reach another chain.
+	// for a batch); otherwise, or after an upstream error, the upstream is
+	// asked now, since a held transaction must never reach another chain.
 	async forceInclude(
 		hash: Hash,
 		options?: {identity?: ChainIdentity},
-	): Promise<{success: boolean; error?: string}> {
+	): Promise<{success: boolean; error?: string; upstreamUnavailable?: true}> {
 		let identity = options?.identity;
-		if (!identity) {
+		if (!identity || this.upstreamErrorSeen) {
 			try {
 				identity = await this.checkChainIdentity(true);
 			} catch (error) {
 				return {
 					success: false,
 					error: `Upstream unavailable: ${errorMessage(error)}`,
+					upstreamUnavailable: true,
 				};
 			}
 		}

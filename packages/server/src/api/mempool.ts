@@ -295,7 +295,7 @@ export function getMempoolAPI<CustomEnv extends Env>(
 						success: false,
 						error: result.error,
 					},
-					400,
+					result.upstreamUnavailable ? 502 : 400,
 				);
 			}
 
