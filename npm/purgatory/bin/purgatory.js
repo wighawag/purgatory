@@ -11,13 +11,9 @@
 
 const path = require('node:path');
 
-const PACKAGES = {
-	'linux x64': 'purgatory-linux-x64',
-	'linux arm64': 'purgatory-linux-arm64',
-	'darwin x64': 'purgatory-darwin-x64',
-	'darwin arm64': 'purgatory-darwin-arm64',
-	'win32 x64': 'purgatory-win32-x64',
-};
+// `<platform> <arch>` -> package name, written by scripts/npm-packages.mjs
+// from npm/platforms.json (only the platforms published to npm)
+const PACKAGES = require('./packages.json');
 
 function fail(message) {
 	console.error(`purgatory: ${message}`);

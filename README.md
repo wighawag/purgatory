@@ -160,7 +160,7 @@ Publishing uses npm Trusted Publishing (OIDC): there is no `NPM_TOKEN` secret.
 
 One-time setup:
 
-1. Create the platform packages as placeholders so they can get a trusted publisher: `npm login`, then `scripts/npm-bootstrap.sh` (publishes `0.0.0` of `purgatory-linux-x64`, `purgatory-linux-arm64`, `purgatory-darwin-x64`, `purgatory-darwin-arm64`, `purgatory-win32-x64`; skips existing ones).
+1. Create the platform packages as placeholders so they can get a trusted publisher: `npm login`, then `scripts/npm-bootstrap.sh` (publishes `0.0.0` of `purgatory-linux-x64`, `purgatory-linux-arm64`, `purgatory-darwin-x64`, `purgatory-darwin-arm64`, `purgatory-windows-x64`; skips existing ones). If npm refuses a name, set `"npm": false` on that platform in `npm/platforms.json` (its users then download the binary from the GitHub release; the `purgatory` command tells them so) or pick another name there.
 2. On npmjs.com, for each of those five packages and for `purgatory`, add a GitHub Actions trusted publisher: repository `wighawag/purgatory`, workflow `release.yml` (the workflow the tag runs). The publish happens in `publish-npm.yml`, which `release.yml` calls; if npm refuses the publish, add a second trusted publisher with workflow `publish-npm.yml`.
 
 To publish a version (a human step):

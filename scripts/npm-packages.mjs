@@ -11,6 +11,9 @@
 //        [--targets x86_64-unknown-linux-gnu,...]  (default: every target found)
 //        [--require-all]  (fail unless every platform of npm/platforms.json is there)
 //
+// A platform with `"npm": false` in npm/platforms.json is left out of npm
+// (its users get the binary from the GitHub release instead).
+//
 // Prints the package directories in publish order (platform packages first),
 // one per line. Publishing is the caller's job (.github/workflows/publish-npm.yml).
 
@@ -55,7 +58,9 @@ const requireAll = process.argv.includes('--require-all');
 
 const platforms = JSON.parse(
 	readFileSync(join(root, 'npm/platforms.json'), 'utf8'),
-).filter((p) => only.length === 0 || only.includes(p.target));
+).filter(
+	(p) => p.npm !== false && (only.length === 0 || only.includes(p.target)),
+);
 
 const mainTemplate = JSON.parse(
 	readFileSync(join(root, 'npm/purgatory/package.json'), 'utf8'),
@@ -82,7 +87,13 @@ function findFile(dir, name) {
 
 function extract(archive, into) {
 	if (archive.endsWith('.zip')) {
-		execFileSync('unzip', ['-q', archive, '-d', into]);
+		try {
+			execFileSync('unzip', ['-q', archive, '-d', into]);
+		} catch (error) {
+			if (error.code !== 'ENOENT') throw error;
+			// no unzip on this machine
+			execFileSync('python3', ['-m', 'zipfile', '-e', archive, into]);
+		}
 	} else {
 		execFileSync('tar', ['-xJf', archive, '-C', into]);
 	}
@@ -93,6 +104,7 @@ mkdirSync(out, {recursive: true});
 
 const order = [];
 const optionalDependencies = {};
+const packages = {};
 
 for (const p of platforms) {
 	const archive = join(artifacts, p.archive);
@@ -129,6 +141,7 @@ for (const p of platforms) {
 		);
 		copyFileSync(join(root, 'LICENSE'), join(dir, 'LICENSE'));
 		optionalDependencies[p.package] = version;
+		packages[`${p.os} ${p.cpu}`] = p.package;
 		order.push(dir);
 	} finally {
 		rmSync(scratch, {recursive: true, force: true});
@@ -148,6 +161,10 @@ writeFileSync(
 		'\n',
 );
 chmodSync(join(main, 'bin/purgatory.js'), 0o755);
+writeFileSync(
+	join(main, 'bin/packages.json'),
+	JSON.stringify(packages, null, 2) + '\n',
+);
 copyFileSync(join(root, 'README.md'), join(main, 'README.md'));
 copyFileSync(join(root, 'LICENSE'), join(main, 'LICENSE'));
 order.push(main);

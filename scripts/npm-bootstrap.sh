@@ -10,7 +10,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-for name in $(node -p "require('$root/npm/platforms.json').map(p => p.package).join(' ')"); do
+for name in $(node -p "require('$root/npm/platforms.json').filter(p => p.npm !== false).map(p => p.package).join(' ')"); do
   if npm view "$name" version >/dev/null 2>&1; then
     echo "$name exists, skipping"
     continue
