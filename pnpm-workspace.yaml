@@ -3,3 +3,4 @@ packages:
   - 'test'
 allowBuilds:
   esbuild: true
+  core-js: false
