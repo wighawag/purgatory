@@ -1,0 +1,41 @@
+# Builds the dashboard (web/build) once, on Linux, before the platform builds
+# of release.yml (dist `plan-jobs = ["./build-web"]`). Every build runner
+# downloads the same files (.github/build-setup.yml) and embeds them, so the
+# dashboard is identical on every platform and no runner needs Node (Vite
+# failed to load its config on the Windows runner).
+name: build-web
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: false
+        type: string
+
+jobs:
+  build-web:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build the dashboard
+        run: |
+          pnpm install --frozen-lockfile --filter ./web...
+          pnpm web:build
+          test -f web/build/index.html
+      # not named artifacts-*: it is an input of the builds, not a release asset
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-build
+          path: web/build
+          if-no-files-found: error

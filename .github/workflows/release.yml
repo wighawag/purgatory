@@ -87,12 +87,17 @@ jobs:
           name: artifacts-plan-dist-manifest
           path: plan-dist-manifest.json
 
+  custom-build-web:
+    uses: $/.github/workflows/build-web.yml
+    secrets: inherit
+
   # Build and packages all the platform-specific things
   build-local-artifacts:
     name: build-local-artifacts (${{ join(matrix.targets, ', ') }})
     # Let the initial task tell us to not run (currently very blunt)
     needs:
       - plan
+      - custom-build-web
     if: ${{ fromJson(needs.plan.outputs.val).ci.github.artifacts_matrix.include != null && (needs.plan.outputs.publishing == 'true' || fromJson(needs.plan.outputs.val).ci.github.pr_run_mode == 'upload') }}
     strategy:
       fail-fast: false
@@ -127,18 +132,13 @@ jobs:
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
             echo "$HOME/.cargo/bin" >> $GITHUB_PATH
           fi
-      - name: "Install pnpm"
-        uses: "pnpm/action-setup@v4"
+      - name: "Fetch the dashboard (web/build, built once by build-web.yml)"
+        uses: "actions/download-artifact@v8"
         with:
-          "version": 11
-      - name: "Install Node.js"
-        uses: "actions/setup-node@v4"
-        with:
-          "node-version": 24
-      - name: "Build the dashboard (web/build, embedded by the binary)"
-        run: |
-          pnpm install --frozen-lockfile --filter ./web...
-          pnpm web:build
+          "name": "web-build"
+          "path": "web/build"
+      - name: "Check the dashboard is there (embedded by the binary)"
+        run: "test -f web/build/index.html"
         shell: "bash"
       - name: Install dist
         run: ${{ matrix.install_dist.run }}

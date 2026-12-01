@@ -19,6 +19,7 @@ hosting = "github"
 # publishing (OIDC, no token): see .github/workflows/publish-npm.yml
 publish-jobs = ["./publish-npm"]
 github-custom-job-permissions = { "publish-npm" = { id-token = "write", contents = "read" } }
-# Build the dashboard (web/, pnpm) before cargo on every build runner, so
-# release binaries embed it
+# The dashboard (web/build) is built once on Linux by a plan job, then every
+# build runner downloads it before cargo, so release binaries embed it
+plan-jobs = ["./build-web"]
 github-build-setup = "../build-setup.yml"

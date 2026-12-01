@@ -1,13 +1,8 @@
-- name: Install pnpm
-  uses: pnpm/action-setup@v4
+- name: Fetch the dashboard (web/build, built once by build-web.yml)
+  uses: actions/download-artifact@v8
   with:
-    version: 11
-- name: Install Node.js
-  uses: actions/setup-node@v4
-  with:
-    node-version: 24
-- name: Build the dashboard (web/build, embedded by the binary)
+    name: web-build
+    path: web/build
+- name: Check the dashboard is there (embedded by the binary)
   shell: bash
-  run: |
-    pnpm install --frozen-lockfile --filter ./web...
-    pnpm web:build
+  run: test -f web/build/index.html
