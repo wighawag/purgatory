@@ -14,6 +14,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::config::DbLocation;
 use crate::time::now_secs;
 
+mod transactions;
+pub use transactions::*;
+
 pub const SETUP_SQL: &str = include_str!("schema/db.sql");
 pub const DROP_SQL: &str = include_str!("schema/drop.sql");
 

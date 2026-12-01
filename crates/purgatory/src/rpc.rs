@@ -6,8 +6,29 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
+use crate::mempool::MempoolManager;
 use crate::server::AppState;
 use crate::upstream::Forwarded;
+
+/// What a JSON-RPC handler answers.
+pub enum RpcReply {
+    /// A JSON body, HTTP 200.
+    Json(Value),
+    /// The upstream's JSON body as is, HTTP 200.
+    Raw(Bytes),
+    /// A JSON body with another status.
+    Status(StatusCode, Value),
+}
+
+impl IntoResponse for RpcReply {
+    fn into_response(self) -> Response {
+        match self {
+            RpcReply::Json(value) => json_response(StatusCode::OK, &value),
+            RpcReply::Raw(bytes) => raw_json_response(bytes),
+            RpcReply::Status(status, value) => json_response(status, &value),
+        }
+    }
+}
 
 pub fn error_value(id: Value, code: i64, message: impl Into<String>) -> Value {
     json!({
@@ -108,9 +129,182 @@ pub async fn handle(State(state): State<AppState>, body: Bytes) -> Response {
         );
     }
 
-    // Seam: the intercepted methods plug in here (later tasks); everything
-    // else is forwarded.
+    let mempool = MempoolManager {
+        storage: &state.storage,
+        upstream: &state.upstream,
+        target_url: &target_url,
+        chain_identity: Some(&state.chain_identity),
+    };
+
+    match request.method.as_deref() {
+        Some("eth_sendRawTransaction") => {
+            let raw_tx = match request.param(0) {
+                Some(Value::String(s)) if !s.is_empty() => s.clone(),
+                Some(v) if is_truthy(v) => v.to_string(),
+                _ => {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        &error_value(request.id.clone(), -32602, "Missing transaction data"),
+                    );
+                }
+            };
+            return mempool
+                .process_transaction(&raw_tx, request.id.clone())
+                .await
+                .into_response();
+        }
+        Some("eth_getTransactionByHash") => {
+            let hash = match request.param(0) {
+                Some(v) if is_truthy(v) => v.as_str().map(str::to_string),
+                _ => {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        &error_value(request.id.clone(), -32602, "Missing transaction hash"),
+                    );
+                }
+            };
+            if let Some(hash) = hash {
+                match state.storage.get_transaction(&hash, false).await {
+                    Ok(Some(tx)) if tx.is_pending() => {
+                        return json_response(
+                            StatusCode::OK,
+                            &result_value(request.id.clone(), local_pending_transaction(&tx)),
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(e) => return internal_error(request.id.clone(), e),
+                }
+            }
+        }
+        Some("eth_getTransactionCount") => {
+            if request.param(1).and_then(Value::as_str) == Some("pending")
+                && let Some(reply) = pending_transaction_count(&state, &target_url, &request).await
+            {
+                return reply;
+            }
+        }
+        _ => {}
+    }
+
     forward(&state, &target_url, &request).await
+}
+
+/// JavaScript truthiness of a JSON value.
+fn is_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+
+fn internal_error(id: Value, error: impl std::fmt::Display) -> Response {
+    json_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &error_value(id, -32603, format!("Internal error: {error}")),
+    )
+}
+
+fn hex_u256(v: alloy_primitives::U256) -> String {
+    format!("{v:#x}")
+}
+
+/// A held pending transaction in the node's `eth_getTransactionByHash`
+/// format (no block yet).
+pub fn local_pending_transaction(tx: &crate::storage::PendingTransaction) -> Value {
+    use alloy_primitives::U256;
+    let mut result = json!({
+        "hash": tx.hash,
+        "from": tx.from,
+        "to": tx.to,
+        "nonce": format!("{:#x}", tx.nonce),
+        "gasPrice": hex_u256(tx.gas_price.or(tx.max_fee_per_gas).unwrap_or(U256::ZERO)),
+        "gas": hex_u256(tx.gas_limit),
+        "value": hex_u256(tx.value),
+        "input": tx.data.clone().unwrap_or_else(|| "0x".into()),
+        "blockHash": null,
+        "blockNumber": null,
+        "transactionIndex": null,
+    });
+    // EIP-1559 fields and the chain id only when present (and non-zero).
+    if let Some(v) = tx.max_fee_per_gas.filter(|v| !v.is_zero()) {
+        result["maxFeePerGas"] = Value::String(hex_u256(v));
+    }
+    if let Some(v) = tx.max_priority_fee_per_gas.filter(|v| !v.is_zero()) {
+        result["maxPriorityFeePerGas"] = Value::String(hex_u256(v));
+    }
+    result["type"] = Value::String(
+        match tx.tx_type.as_str() {
+            "legacy" => "0x0",
+            "eip2930" => "0x1",
+            _ => "0x2",
+        }
+        .into(),
+    );
+    if let Some(chain_id) = tx.chain_id.filter(|c| *c != 0) {
+        result["chainId"] = Value::String(format!("{chain_id:#x}"));
+    }
+    result
+}
+
+/// `eth_getTransactionCount` with `pending`: the node's count, then the
+/// contiguous nonces held locally. `None` falls through to a plain forward
+/// (as the TypeScript server did when the node answered an error).
+async fn pending_transaction_count(
+    state: &AppState,
+    target_url: &str,
+    request: &RpcRequest,
+) -> Option<Response> {
+    let forwarded = match state.upstream.forward(target_url, &request.raw).await {
+        Ok(f) => f,
+        Err(unavailable) => {
+            return Some(json_response(
+                StatusCode::BAD_GATEWAY,
+                &error_value(
+                    request.id.clone(),
+                    -32603,
+                    format!("Upstream unavailable: {unavailable}"),
+                ),
+            ));
+        }
+    };
+    let value = forwarded.value();
+    let has_error = value.get("error").is_some_and(|e| !e.is_null());
+    let result = value.get("result").filter(|r| is_truthy(r))?;
+    if has_error {
+        return None;
+    }
+    let node_count = result
+        .as_str()
+        .and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
+        .unwrap_or(0);
+    let address = request.param(0).and_then(Value::as_str).unwrap_or("");
+    let local = match state.storage.get_transactions_by_sender(address).await {
+        Ok(l) => l,
+        Err(e) => return Some(internal_error(request.id.clone(), e)),
+    };
+    if local.is_empty() {
+        // No local pending: the node's answer as is.
+        return Some(match forwarded {
+            Forwarded::Json(bytes) => raw_json_response(bytes),
+            Forwarded::HttpError(v) => json_response(StatusCode::OK, &v),
+        });
+    }
+    // Held nonces (sorted) extend the node's count while contiguous.
+    let mut next = node_count as i64;
+    for tx in &local {
+        if tx.nonce == next {
+            next += 1;
+        } else if tx.nonce > next {
+            break;
+        }
+    }
+    Some(json_response(
+        StatusCode::OK,
+        &result_value(request.id.clone(), Value::String(format!("{next:#x}"))),
+    ))
 }
 
 /// Forward the request to the upstream and return its answer as is.
