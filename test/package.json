@@ -14,7 +14,6 @@
 	"scripts": {
 		"test": "vitest run",
 		"format": "prettier --write .",
-		"format:check": "prettier --check .",
-		"parity": "vitest run --config parity/vitest.config.ts"
+		"format:check": "prettier --check ."
 	}
 }

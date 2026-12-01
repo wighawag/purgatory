@@ -1,19 +1,9 @@
 import {describe, it, expect, beforeAll, afterAll} from 'vitest';
 import {setupTestEnvironment} from '../fixtures/setup.js';
-import {
-	DEFAULT_PURGATORY_CMD,
-	startPurgatory,
-	type Purgatory,
-} from '../harness/purgatory.js';
+import {startPurgatory, type Purgatory} from '../harness/purgatory.js';
 
-// The embedded dashboard (Rust binary built after `pnpm --filter ./web
-// build`). The TypeScript CLI served another dashboard (htmx), so these
-// cases only run against another implementation.
-const isTypeScriptCli =
-	(process.env.PURGATORY_CMD || DEFAULT_PURGATORY_CMD) ===
-	DEFAULT_PURGATORY_CMD;
-
-describe.skipIf(isTypeScriptCli)('Dashboard at /ui', () => {
+// The embedded dashboard (the binary must be built after `pnpm web:build`).
+describe('Dashboard at /ui', () => {
 	let purgatory: Purgatory;
 
 	beforeAll(async () => {

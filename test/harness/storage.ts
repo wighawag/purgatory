@@ -3,7 +3,7 @@ import {DatabaseSync} from 'node:sqlite';
 // Test-side access to the SAME SQLite file a purgatory process uses, so a
 // test can seed settings and assert on what the server stored. Plain SQL
 // against the schema purgatory creates; it mirrors the queries of the
-// TypeScript `MempoolStorage` the in-process tests used.
+// storage layer purgatory itself uses.
 
 export type TransactionStatus =
 	| 'pending'

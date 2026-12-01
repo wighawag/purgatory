@@ -3,7 +3,7 @@ name = "purgatory"
 version = "0.0.9"
 edition = "2024"
 description = "Ethereum JSON-RPC proxy that holds transactions in a local mempool"
-license = "AGPL-3.0-only"
+license = "MIT"
 repository = "https://github.com/wighawag/purgatory"
 
 [dependencies]

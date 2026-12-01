@@ -1,180 +1,159 @@
 # Purgatory
 
-A local mempool proxy for Ethereum that intercepts, holds, and controls transaction forwarding to upstream nodes. Perfect for debugging, testing, and understanding mempool behavior.
+A local mempool proxy for Ethereum development: it sits between your dApp (or wallet, or scripts) and your dev node, holds the transactions sent with `eth_sendRawTransaction`, and lets you inspect, include, drop, hide or replace them before they reach the node.
 
-## Overview
-
-Purgatory acts as an RPC proxy between your application and an Ethereum node. It intercepts `eth_sendRawTransaction` calls, stores transactions in a local mempool, and gives you full control over when and how they're forwarded to the actual network.
-
-### Key Features
-
-- **Transaction Interception**: Captures all `eth_sendRawTransaction` calls
-- **Gas Price Filtering**: Set minimum gas price thresholds
-- **Auto-Forward Control**: Toggle automatic forwarding to upstream node
-- **Transaction Replacement**: Configurable replacement bump requirements (like EIP-1559 pools)
-- **Batch Operations**: Include or drop multiple transactions at once
-- **REST API**: Full mempool management via REST endpoints
-- **Web Dashboard**: Visual UI for monitoring and managing transactions
-- **Multi-Platform**: Deploy on Node.js or Cloudflare Workers
-
-## Quick Start
-
-### Prerequisites
-
-- Node.js 18+
-- pnpm
-
-### Installation
-
-```bash
-npm i purgatory
-```
-
-### Using it
-
-
-```
-purgatory [options]
-
-Options:
-  -p, --port <port>    Port to listen on (default: 8545)
-  --db <sqlite.db>     Path to SQLite database file (default: in-memory)
-  --rpc-url <url>      RPC URL for the upstream Ethereum node
-  --reset-db           Reset the database on startup
-```
-
-### Chain identity
-
-The database belongs to one chain. Purgatory reads the upstream's identity (`eth_chainId` and block 0's hash) before handling RPC requests and before forwarding held transactions (the nodejs CLI also does it on start), and stores it in `MempoolState` under `chain_identity`. The answer is cached for 2 seconds and asked again after any upstream error, so a node replaced while purgatory runs is followed without restarting purgatory. Forwarding held transactions (`include`, `include-batch`, `flush`) always asks the node first, uncached.
-
-When the node turns out to serve another chain (another chain id, or the same id with a new genesis, as every hardhat restart is), purgatory wipes its database exactly as `--reset-db` does: held transactions, history and the mempool settings (auto-forward, minimum gas price, replacement mode) go back to their defaults. It logs `chain identity changed (<old> to <new>): db reset` and stores the new identity. A database with no stored identity (new, or written by an older purgatory) adopts the node's identity as is. The check is always on: a held transaction for another chain can never be valid. Transactions signed for another chain id than the node's are refused, and are never forwarded.
-
-When the node's identity cannot be read, `eth_sendRawTransaction` and forwarding held transactions fail (JSON-RPC error `Upstream unavailable`, HTTP 502) and held transactions stay held; other requests go to the node as before.
-
-With a persistent `--db`, `--reset-db` is therefore only needed to wipe a database on purpose.
-
-## Architecture
+Purgatory is a single native binary (Rust) with a web dashboard built in. It uses about 9 MB of memory, so running one per project is cheap.
 
 ```
 ┌─────────────────┐     ┌─────────────────┐     ┌─────────────────┐
-│   Your DApp     │────▶│    Purgatory    │────▶│  Ethereum Node  │
-│                 │     │   (port 8545)   │     │  (port 8546)    │
+│   Your dApp     │────▶│    purgatory    │────▶│  Ethereum node  │
+│                 │     │   (port 2000)   │     │  (port 8545)    │
 └─────────────────┘     └─────────────────┘     └─────────────────┘
                               │
                               ▼
                         ┌───────────┐
                         │  SQLite   │
-                        │  Storage  │
                         └───────────┘
 ```
 
-## API Reference
+## Install
 
-### JSON-RPC Endpoint
+```sh
+npm i -g purgatory      # installs the native binary for your platform
+npx purgatory --help    # or run it without installing
+```
 
-**POST** `/`
+Prebuilt binaries (Linux x86_64/arm64, macOS x86_64/arm64, Windows x86_64) are also attached to each [GitHub release](https://github.com/wighawag/purgatory/releases). To build from source: see [Development](#development).
 
-Standard Ethereum JSON-RPC proxy. All methods are forwarded to the upstream node except for intercepted methods:
+## Usage
 
-#### Intercepted Methods
+```
+purgatory [--port 2000] [--rpc-url <url>] [--db <sqlite.db>]
 
-- **`eth_sendRawTransaction`**: Transactions are decoded, validated, and stored in the local mempool. Forwarding depends on the `autoForward` setting.
+Options:
+  -p, --port <port>     port to listen on [default: 2000]
+      --db <sqlite.db>  path to sqlite db file (default: $DB, else in memory)
+      --rpc-url <url>   RPC URL for the Ethereum node to proxy to (default: $RPC_URL, else http://localhost:8545)
+      --reset-db        whether to reset the db
+  -h, --help            Print help
+  -V, --version         Print version
+```
 
-- **`eth_getTransactionByHash`**: Returns transactions from local mempool if pending locally, otherwise queries upstream.
+Then point your dApp at `http://localhost:2000` instead of the node, and open the dashboard at `http://localhost:2000/ui/`.
 
-- **`eth_getTransactionCount`**: Accounts for local pending transactions when `blockTag` is `"pending"`.
+Purgatory listens on all interfaces. `--db` accepts a plain path or a `file:` URL; an existing database written by the TypeScript version of purgatory keeps working (same schema).
 
-### REST API
+### Environment variables
 
-#### State Management
+Read from the environment, then from `.env.local` and `.env` in the working directory (the real environment wins, command line flags win over all):
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/mempool/state` | Get current mempool state |
-| POST | `/api/mempool/gas-price` | Set minimum gas price |
-| POST | `/api/mempool/auto-forward` | Enable/disable auto-forwarding |
-| POST | `/api/mempool/replacement-mode` | Enable/disable transaction replacement |
-| POST | `/api/mempool/replacement-bump` | Set minimum replacement bump percentage |
+| Variable  | Meaning                                                                                                     |
+| --------- | ----------------------------------------------------------------------------------------------------------- |
+| `RPC_URL` | the upstream node, when `--rpc-url` is not given                                                            |
+| `DB`      | the database (path, `file:` URL, or `:memory:`), when `--db` is not given                                   |
+| `DEV`     | `POST /api/admin/reset-db` is refused when `DEV` is `""`, `0` or `false`; allowed otherwise (including unset) |
 
-#### Transaction Queries
+## JSON-RPC
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/mempool/stats` | Get mempool statistics |
-| GET | `/api/mempool/pending` | List all pending transactions |
-| GET | `/api/mempool/history` | Get transaction history |
-| GET | `/api/mempool/tx/:hash` | Get specific transaction |
-| GET | `/api/mempool/sender/:address` | Get transactions by sender |
+`POST /` and `POST /rpc` take standard Ethereum JSON-RPC requests (one request per call; batches are refused with `-32600 Invalid Request`). Every method is forwarded to the upstream node and its answer returned as is, except:
 
-#### Transaction Management
+- **`eth_sendRawTransaction`**: the transaction is decoded (legacy, EIP-2930, EIP-1559, and 4844/7702 envelopes), its sender recovered, validated, checked against the minimum gas price and, in replacement mode, against the replacement bump. It is then held in the local mempool; with auto-forward on (the default) it is forwarded at once and marked `forwarded`. The answer is the transaction hash (or the node's answer when forwarded).
+- **`eth_getTransactionByHash`**: a transaction held locally (pending, not hidden) is answered in the node's format, with null block fields; anything else is asked to the node.
+- **`eth_getTransactionCount`** with `pending`: the node's count, extended by the nonces held locally that follow it without a gap.
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| POST | `/api/mempool/include/:hash` | Forward a specific transaction |
-| POST | `/api/mempool/drop/:hash` | Drop a pending transaction |
-| POST | `/api/mempool/include-batch` | Forward multiple transactions |
-| POST | `/api/mempool/drop-batch` | Drop multiple transactions |
-| POST | `/api/mempool/flush` | Forward all pending transactions |
-| DELETE | `/api/mempool/clear` | Clear all pending transactions |
+When the upstream cannot be reached, a forwarded request answers a JSON-RPC error `-32603 Upstream unavailable: ...` with HTTP 502. An upstream HTTP error answers `-32603 Upstream error: <status> <text>`.
 
-#### Health
+### Chain identity
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/health` | Health check |
-| GET | `/health/upstream` | Upstream node health check |
+The database belongs to one chain. Purgatory reads the upstream's identity (`eth_chainId` and block 0's hash) on start, before handling RPC requests and before forwarding held transactions, and stores it in `MempoolState` under `chain_identity`. The answer is cached for 2 seconds and asked again after any upstream error, so a node replaced while purgatory runs is followed without restarting purgatory. Forwarding held transactions (`include`, `include-batch`, `flush`) always asks the node first, uncached.
 
-#### Admin
+When the node turns out to serve another chain (another chain id, or the same id with a new genesis, as every anvil or hardhat restart is), purgatory wipes its database exactly as `--reset-db` does: held transactions, history and the mempool settings (auto-forward, minimum gas price, replacement mode) go back to their defaults. It prints `chain identity changed (<old> to <new>): db reset` and stores the new identity. A database with no stored identity (new, or written by an older purgatory) adopts the node's identity as is. Transactions signed for another chain id than the node's are refused, and never forwarded.
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| POST | `/api/admin/check-chain-identity` | Check the upstream's chain identity now (wipes the db on a change) |
+When the node's identity cannot be read, `eth_sendRawTransaction` and forwarding held transactions fail (`Upstream unavailable`, HTTP 502) and held transactions stay held; other requests go to the node as before.
 
-### Web Dashboard
+With a persistent `--db`, `--reset-db` is therefore only needed to wipe a database on purpose.
 
-Access the visual dashboard at `/ui` to:
-- View pending, forwarded, and dropped transactions
-- Monitor mempool statistics
-- Control auto-forward and gas price settings
-- Manually include or drop transactions
+## REST API
 
+Responses are `{"success": true, "data": ...}` or `{"success": false, "error": "..."}`. Wei amounts are `0x` hex strings, timestamps unix seconds.
+
+| Method | Endpoint                          | Description                                                                         |
+| ------ | --------------------------------- | ----------------------------------------------------------------------------------- |
+| GET    | `/api/mempool/state`              | settings: `minGasPrice`, `autoForward`, `replacementEnabled`, `minReplacementBump`   |
+| POST   | `/api/mempool/gas-price`          | `{minGasPrice}` (decimal or `0x` wei)                                               |
+| POST   | `/api/mempool/auto-forward`       | `{enabled}`                                                                         |
+| POST   | `/api/mempool/replacement-mode`   | `{enabled}`: node-like replacement (off: several transactions may share a nonce)    |
+| POST   | `/api/mempool/replacement-bump`   | `{percent}` (0 to 1000)                                                             |
+| GET    | `/api/mempool/stats`              | counts by status, unique senders, oldest pending age                                |
+| GET    | `/api/mempool/pending`            | pending transactions (`?from=`, `?limit=`, `?offset=`)                              |
+| GET    | `/api/mempool/history`            | every status (`?status=`, `?limit=` default 50, `?offset=`)                         |
+| GET    | `/api/mempool/tx/:hash`           | one transaction (404 when unknown)                                                  |
+| GET    | `/api/mempool/sender/:address`    | pending transactions of a sender, by nonce                                          |
+| POST   | `/api/mempool/include/:hash`      | forward a held transaction now                                                      |
+| POST   | `/api/mempool/drop/:hash`         | drop a pending transaction (`{reason}` optional); it stays in the history           |
+| POST   | `/api/mempool/include-batch`      | `{hashes}`                                                                          |
+| POST   | `/api/mempool/drop-batch`         | `{hashes, reason?}`                                                                 |
+| POST   | `/api/mempool/flush`              | forward every pending transaction, sender by sender in nonce order                  |
+| DELETE | `/api/mempool/clear`              | delete every pending transaction (the history stays)                                |
+| POST   | `/api/mempool/hide/:hash`         | hide a transaction (kept in the db, left out of lists and of JSON-RPC answers)       |
+| POST   | `/api/mempool/restore/:hash`      | show a hidden transaction again                                                     |
+| GET    | `/api/mempool/hidden`             | hidden transactions (`?address=`)                                                   |
+| POST   | `/api/admin/check-chain-identity` | check the upstream's chain identity now (wipes the db on a change)                  |
+| POST   | `/api/admin/reset-db`             | wipe the db (see `DEV`)                                                             |
+| POST   | `/api/admin/setup-db`             | create missing tables (idempotent)                                                  |
+| POST   | `/api/admin/tx/hide`              | `{hash}`                                                                            |
+| POST   | `/api/admin/tx/restore`           | `{hash}`                                                                            |
+| GET    | `/api/admin/tx/hidden`            | `{transactions}` (`?address=`)                                                      |
+| GET    | `/health`                         | `{status, timestamp, version}`                                                      |
+| GET    | `/health/upstream`                | the upstream's chain id, or 503                                                     |
+
+## Dashboard
+
+`GET /ui/` (and `GET /`, which redirects there) serves the dashboard, built into the binary: stats, mempool settings, the pending and history lists with include, drop and hide, nonce-conflict highlighting, hidden transactions with restore, flush all and clear pending. It refreshes itself (transactions every 2 s, stats and settings every 5 s).
+
+## Footprint
+
+Measured on Linux x86_64 with `pnpm footprint` (`scripts/footprint.sh`: release binary, in-memory db, 10,000 requests to `/ui/` and `/api/mempool/pending`):
+
+|                              | Rust binary | TypeScript version (Node 24, `purgatory@0.0.8`) |
+| ---------------------------- | ----------- | ----------------------------------------------- |
+| RSS at idle                  | 8.4 to 8.9 MB | about 108 MB                                    |
+| RSS after 10,000 requests    | 10.7 to 10.8 MB | about 165 MB                                    |
+| install size                 | 6.8 MB      | about 113 MB of `node_modules`                  |
+
+## Changes from the TypeScript version
+
+The Rust binary keeps the CLI, the JSON-RPC behaviour, the REST API and the SQLite schema. What differs:
+
+- An unreachable upstream on a forwarded JSON-RPC method answers a JSON-RPC error (`-32603 Upstream unavailable: ...`) with HTTP 502, not a generic 500. The same holds when forwarding a held transaction (`include` answers 502; a batch or a flush counts it as failed and goes on).
+- `GET /` redirects to `/ui/` (it answered `hello world`); the `/setup` route and the htmx dashboard's `/ui/partials/*` and `/ui/actions/*` routes are gone.
+- `POST /api/admin/reset-db` is allowed unless `DEV` is `""`, `0` or `false`; `--reset-db` always resets.
+- The default upstream is `http://localhost:8545` (the npm package of the TypeScript version effectively defaulted to `http://localhost:8546` through its bundled `.env.default`).
+- `GET /api/admin/tx/hidden` answers `TransactionInfo` objects (the TypeScript version failed with a 500 as soon as a transaction was hidden).
+- A negative minimum gas price is refused (400).
+- File databases are switched to SQLite's WAL journal mode.
+- The Cloudflare Worker version and the typed Hono client are gone.
 
 ## Development
 
-### Running Tests
+Requirements: Rust (the toolchain is pinned by `rust-toolchain.toml`), Node.js 22+ with pnpm, and [`anvil`](https://getfoundry.sh) for the tests.
 
-```bash
-# Run all tests
-pnpm test
-
-# Run server tests
-cd packages/server
-pnpm test
+```sh
+pnpm install
+pnpm build            # dashboard (web/) then cargo build --release
+pnpm verify           # format check, lint (clippy, svelte-check), build, tests
 ```
 
-The server tests start anvil (it must be on `PATH`) on port 5051, and on 5052 for the tests that restart a node behind purgatory. Set `PURGATORY_TEST_RPC_PORT` (and optionally `PURGATORY_TEST_NODE_PORT`, default `PURGATORY_TEST_RPC_PORT + 1`) to use other ports.
+- `crates/purgatory`: the server (axum, rusqlite, alloy). `cargo test` runs its unit tests.
+- `web/`: the dashboard (SvelteKit, shadcn-svelte, Tailwind), see [web/README.md](web/README.md) for its dev loop (`pnpm web:dev` with hot reload against a running purgatory, or `pnpm web:build:watch` + `cargo run`).
+- `test/`: the acceptance suite, which drives a purgatory process over HTTP; see [test/README.md](test/README.md). `pnpm test:acceptance` runs it against `target/release/purgatory` (set `PURGATORY_CMD` for another binary). It starts anvil on port 5051, and on 5052 for the tests that restart a node behind purgatory (`PURGATORY_TEST_RPC_PORT` / `PURGATORY_TEST_NODE_PORT` move them).
+- `pnpm start` opens a zellij session with anvil, the dashboard build in watch mode and `cargo run`.
+- `pnpm format` / `pnpm format:check`: prettier for `web/` and `test/`, `cargo fmt`.
 
-### Development Mode
+## Release
 
-```bash
-# Start with hot reload
-pnpm nodejs:dev
-
-# Or run the full local setup with Zellij
-pnpm start:nodejs
-```
-
-### Formatting
-
-```bash
-pnpm format        # Format all files
-pnpm format:check  # Check formatting
-```
+Releases are built by [cargo-dist](https://opensource.axo.dev/cargo-dist/): a version tag builds the binaries for every platform, creates the GitHub release and publishes the `purgatory` npm package that installs them.
 
 ## License
 
 MIT
-
-## Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request.

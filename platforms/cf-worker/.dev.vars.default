@@ -1,3 +1,0 @@
-NAMED_LOGS=*
-NAMED_LOGS_LEVEL=6
-RPC_URL=http://localhost:8546

@@ -223,7 +223,7 @@ mod tests {
 
     // A db written by the TypeScript purgatory: the same SQL it ran (its
     // setup statements), a held transaction and changed settings, written
-    // through a plain connection in rollback-journal mode as libsql leaves it.
+    // through a plain connection in rollback-journal mode as the TypeScript version (its SQLite client) left it.
     #[tokio::test]
     async fn reads_a_typescript_created_db() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,19 +1,15 @@
 layout {
 	pane split_direction="vertical" {
-		
-	}
-	pane split_direction="vertical" {
-		pane command="pnpm"  {
-			args "server:dev"
+		pane name="node" command="anvil" {
+			args "--port" "8545"
 		}
-		pane name="server sql watch" command="pnpm" {
-			args "run" "--filter" "./packages/server" "sql2ts:watch"
+		pane name="web build (watch)" command="pnpm" {
+			args "web:build:watch"
 		}
 	}
 	pane split_direction="vertical" {
-		pane command="pnpm"  {
-			args "cf-worker:dev"
+		pane name="purgatory (debug build reads web/build from disk)" command="cargo" {
+			args "run" "--" "--port" "2000" "--rpc-url" "http://localhost:8545"
 		}
 	}
-
 }

@@ -3,20 +3,11 @@ import {chromium, type Browser, type Page} from 'playwright';
 import {parseGwei} from 'viem';
 import {setupTestEnvironment, TEST_RECIPIENT} from '../fixtures/setup.js';
 import {createSignedTransaction} from '../fixtures/tx.js';
-import {
-	DEFAULT_PURGATORY_CMD,
-	startPurgatory,
-	type Purgatory,
-} from '../harness/purgatory.js';
+import {startPurgatory, type Purgatory} from '../harness/purgatory.js';
 
 // Browser smoke test of the embedded dashboard (headless Chromium through
-// Playwright): every feature of the page against a live purgatory. Only for
-// the Rust binary (the TypeScript CLI served the old htmx page).
-const isTypeScriptCli =
-	(process.env.PURGATORY_CMD || DEFAULT_PURGATORY_CMD) ===
-	DEFAULT_PURGATORY_CMD;
-
-describe.skipIf(isTypeScriptCli)('Dashboard in a browser', () => {
+// Playwright): every feature of the page against a live purgatory.
+describe('Dashboard in a browser', () => {
 	let purgatory: Purgatory;
 	let browser: Browser;
 	let page: Page;

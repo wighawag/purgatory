@@ -1,11 +1,5 @@
 packages:
-  - 'platforms/*'
-  - 'packages/*'
-  - 'test'
   - 'web'
+  - 'test'
 allowBuilds:
-  '@parcel/watcher': false
-  core-js: false
   esbuild: true
-  sharp: false
-  workerd: false

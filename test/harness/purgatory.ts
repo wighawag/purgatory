@@ -16,7 +16,7 @@ export const REPO_ROOT = resolve(import.meta.dirname, '../..');
 
 // The command that starts the purgatory under test. The harness appends
 // --port, --db, --rpc-url and the per-test args itself.
-export const DEFAULT_PURGATORY_CMD = 'node platforms/nodejs/dist/cli.js';
+export const DEFAULT_PURGATORY_CMD = 'target/release/purgatory';
 
 export function purgatoryCommand(): string[] {
 	const cmd = (process.env.PURGATORY_CMD || DEFAULT_PURGATORY_CMD).trim();
