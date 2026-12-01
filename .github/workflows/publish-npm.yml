@@ -1,12 +1,19 @@
-# Publishes the npm installer package built by cargo-dist, called by
-# release.yml (dist `publish-jobs = ["./publish-npm"]`).
+# Publishes purgatory to npm, called by release.yml (dist
+# `publish-jobs = ["./publish-npm"]`) once the GitHub release exists.
 #
-# Auth is npm Trusted Publishing (OIDC): NO NPM_TOKEN secret. npm trusts this
-# repository's workflow through the trusted publisher registered in the
-# `purgatory` package settings on npmjs.com. The OIDC handshake needs
-# `id-token: write` (granted to this job by `github-custom-job-permissions`
-# in dist-workspace.toml), Node >= 22.14 and npm >= 11.5.1; publishes get
-# provenance.
+# Packages (assembled by scripts/npm-packages.mjs from the release archives):
+#   - one per platform (`purgatory-linux-x64`, ...), holding the native binary;
+#   - `purgatory`, whose `purgatory` command finds that binary and replaces
+#     itself with it (no Node process stays around).
+# Platform packages are published first, so `purgatory` never points at a
+# version that does not exist yet. A version already on npm is skipped, so a
+# re-run after a partial failure is safe.
+#
+# Auth is npm Trusted Publishing (OIDC): NO NPM_TOKEN secret. Each package has
+# a trusted publisher registered on npmjs.com (see README, "Release"). The
+# OIDC handshake needs `id-token: write` (granted to this job by
+# `github-custom-job-permissions` in dist-workspace.toml), Node >= 22.14 and
+# npm >= 11.5.1; publishes get provenance.
 name: publish-npm
 
 on:
@@ -25,11 +32,14 @@ jobs:
     env:
       PLAN: ${{ inputs.plan }}
     steps:
-      - name: Fetch npm packages
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Fetch the release archives
         uses: actions/download-artifact@v8
         with:
           pattern: artifacts-*
-          path: npm/
+          path: artifacts/
           merge-multiple: true
       - uses: actions/setup-node@v6
         with:
@@ -38,9 +48,20 @@ jobs:
           package-manager-cache: false
       - name: npm with trusted publishing support (>= 11.5.1)
         run: npm install -g npm@^11.5.1
-      - name: Publish
+      - name: Assemble the packages
         run: |
-          for release in $(echo "$PLAN" | jq --compact-output '.releases[] | select([.artifacts[] | endswith("-npm-package.tar.gz")] | any)'); do
-            pkg=$(echo "$release" | jq '.artifacts[] | select(endswith("-npm-package.tar.gz"))' --raw-output)
-            npm publish --access public "./npm/${pkg}"
-          done
+          version=$(echo "$PLAN" | jq --raw-output '.releases[] | select(.app_name == "purgatory") | .app_version')
+          echo "version: $version"
+          node scripts/npm-packages.mjs --version "$version" --artifacts artifacts --out npm-out --require-all > order.txt
+          cat order.txt
+      - name: Publish (platform packages first)
+        run: |
+          while read -r dir; do
+            name=$(node -p "require('$dir/package.json').name")
+            version=$(node -p "require('$dir/package.json').version")
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is already on npm, skipping"
+            else
+              npm publish --access public "$dir"
+            fi
+          done < order.txt

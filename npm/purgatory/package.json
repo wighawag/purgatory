@@ -1,0 +1,19 @@
+{
+	"name": "purgatory",
+	"version": "0.0.0",
+	"description": "Ethereum JSON-RPC proxy that holds transactions in a local mempool (native binary)",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/wighawag/purgatory.git"
+	},
+	"homepage": "https://github.com/wighawag/purgatory#readme",
+	"bin": {
+		"purgatory": "bin/purgatory.js"
+	},
+	"files": ["bin"],
+	"engines": {
+		"node": ">=18"
+	},
+	"optionalDependencies": {}
+}

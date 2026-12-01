@@ -1,0 +1,7 @@
+[
+	{"target": "x86_64-unknown-linux-gnu", "package": "purgatory-linux-x64", "os": "linux", "cpu": "x64", "libc": "glibc", "binary": "purgatory", "archive": "purgatory-x86_64-unknown-linux-gnu.tar.xz"},
+	{"target": "aarch64-unknown-linux-gnu", "package": "purgatory-linux-arm64", "os": "linux", "cpu": "arm64", "libc": "glibc", "binary": "purgatory", "archive": "purgatory-aarch64-unknown-linux-gnu.tar.xz"},
+	{"target": "x86_64-apple-darwin", "package": "purgatory-darwin-x64", "os": "darwin", "cpu": "x64", "binary": "purgatory", "archive": "purgatory-x86_64-apple-darwin.tar.xz"},
+	{"target": "aarch64-apple-darwin", "package": "purgatory-darwin-arm64", "os": "darwin", "cpu": "arm64", "binary": "purgatory", "archive": "purgatory-aarch64-apple-darwin.tar.xz"},
+	{"target": "x86_64-pc-windows-msvc", "package": "purgatory-win32-x64", "os": "win32", "cpu": "x64", "binary": "purgatory.exe", "archive": "purgatory-x86_64-pc-windows-msvc.zip"}
+]

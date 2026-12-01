@@ -7,15 +7,16 @@ members = ["cargo:."]
 cargo-dist-version = "0.34.0"
 # CI backends to support
 ci = "github"
-# The installers to generate for each app
-installers = ["npm"]
+# No dist installer: the npm packages (one per platform plus `purgatory`,
+# which runs the native binary in place of Node) are assembled from the
+# release archives by scripts/npm-packages.mjs in the publish job
+installers = []
 # Target platforms to build apps for (Rust target-triple syntax)
 targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
 # Where to host releases
 hosting = "github"
-# Publish the npm installer package (`purgatory`) when a release is tagged,
-# with npm trusted publishing (OIDC, no token): see
-# .github/workflows/publish-npm.yml
+# Publish the npm packages when a release is tagged, with npm trusted
+# publishing (OIDC, no token): see .github/workflows/publish-npm.yml
 publish-jobs = ["./publish-npm"]
 github-custom-job-permissions = { "publish-npm" = { id-token = "write", contents = "read" } }
 # Build the dashboard (web/, pnpm) before cargo on every build runner, so
