@@ -165,10 +165,10 @@ One-time setup:
 
 To publish a version (a human step):
 
-1. Bump `version` in `crates/purgatory/Cargo.toml` (it continues the npm line: `0.1.0` is the first native release after the TypeScript `0.0.x`), run `cargo build` so `Cargo.lock` follows, and commit.
+1. Bump `version` in `crates/purgatory/Cargo.toml` (it continues the npm line: `0.1.1` is the first native release after the TypeScript `0.0.x`; `0.1.0` and `1.0.0` were used by an older package of the same name in 2017 and can never be published again), run `cargo build` so `Cargo.lock` follows, and commit.
 2. Optionally check what will be built: `dist plan` (install `dist` from the [cargo-dist releases](https://github.com/axodotdev/cargo-dist/releases)).
-3. Tag and push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
-4. Watch the `Release` workflow; when it is green the GitHub release and `npm i purgatory@0.1.0` are live.
+3. Tag and push the tag: `git tag v0.1.1 && git push origin v0.1.1`.
+4. Watch the `Release` workflow; when it is green the GitHub release and `npm i purgatory@0.1.1` are live.
 
 After changing `dist-workspace.toml` or upgrading cargo-dist, run `dist generate` and commit the regenerated workflow (`dist plan` fails while it is out of date). CI (`.github/workflows/ci.yml`) runs `pnpm verify` on every push and pull request.
 
