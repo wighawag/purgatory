@@ -17,10 +17,10 @@ Release plumbing so that publishing is a tag away, without publishing anything.
 
 ## Acceptance criteria
 
-- [ ] `dist plan` succeeds and lists the five targets plus the npm installer.
-- [ ] `dist build` for the local target produces an archive whose binary serves the dashboard at `/ui/` (built web included).
-- [ ] The generated workflows are committed; `dist plan` reports them up to date.
-- [ ] Nothing is published, tagged or pushed by this task.
+- [x] `dist plan` succeeds and lists the five targets plus the npm installer.
+- [x] `dist build` for the local target produces an archive whose binary serves the dashboard at `/ui/` (built web included).
+- [x] The generated workflows are committed; `dist plan` reports them up to date.
+- [x] Nothing is published, tagged or pushed by this task.
 
 ## Blocked by
 
@@ -35,3 +35,13 @@ Publishing, tagging and pushing are human steps and out of scope: never run a re
 FIRST, check this task against current reality (launch snapshot, may have DRIFTED): is the TypeScript implementation gone and does `pnpm verify` pass? If not, stop and report.
 
 Keep commands bounded (cross-target builds are slow; only build the local target). RECORD non-obvious in-scope decisions in a `## Decisions` block at the end of your final report.
+
+## Decisions
+
+- cargo-dist 0.34.0 (`dist`), installed from its GitHub release archive (checksum verified) into `~/.local/bin`; no global config touched. Config in `dist-workspace.toml` (written by `dist init`, then edited): GitHub hosting, the five targets, the npm installer (package `purgatory`, unscoped) with `publish-jobs = ["npm"]` (secret `NPM_TOKEN`).
+- The dashboard is built on every build runner through `github-build-setup = "../build-setup.yml"` (`.github/build-setup.yml`: pnpm 11, Node 24, `pnpm install --frozen-lockfile --filter ./web...`, `pnpm web:build`), injected by `dist generate` before the cargo build. Those two commands were run in a fresh clone to check they work alone.
+- `[profile.dist]` inherits `release` unchanged (full LTO, one codegen unit, stripped): `dist init` proposed `lto = "thin"`, which trades binary size for build time, the wrong way round for this tool.
+- Crate version `0.1.0`, the next minor after the TypeScript `0.0.x` line on npm (the last one in this repo was `0.0.9`), so `npm i purgatory` moves users to the native package.
+- `dist plan` lists the five archives plus `purgatory-npm-package.tar.gz` and passes (workflow up to date); `dist generate --check` passes. `dist build --artifacts=local --target x86_64-unknown-linux-gnu` produced `purgatory-x86_64-unknown-linux-gnu.tar.xz` (2.7 MB); its binary, extracted to a temp dir and started, served the dashboard at `/ui/` and reported version 0.1.0.
+- CI (`.github/workflows/ci.yml`): Ubuntu 24.04, pnpm 11 and Node 24, the toolchain from `rust-toolchain.toml` through the runner's rustup, `Swatinem/rust-cache`, anvil from `foundry-rs/foundry-toolchain`, Playwright's Chromium (`--with-deps`) for the dashboard smoke test, then `pnpm verify`. It runs on branch pushes and pull requests (tags go to the release workflow).
+- The release steps (NPM_TOKEN setup, bump, `dist plan`, tag, push) are in the README "Release" section. Nothing was published, tagged or pushed as a release.

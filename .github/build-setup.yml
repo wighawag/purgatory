@@ -1,0 +1,13 @@
+- name: Install pnpm
+  uses: pnpm/action-setup@v4
+  with:
+    version: 11
+- name: Install Node.js
+  uses: actions/setup-node@v4
+  with:
+    node-version: 24
+- name: Build the dashboard (web/build, embedded by the binary)
+  shell: bash
+  run: |
+    pnpm install --frozen-lockfile --filter ./web...
+    pnpm web:build

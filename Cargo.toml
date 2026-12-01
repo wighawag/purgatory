@@ -6,3 +6,8 @@ members = ["crates/purgatory"]
 lto = true
 codegen-units = 1
 strip = true
+
+# The profile that 'dist' builds release binaries with (same as release:
+# full LTO, one codegen unit, stripped)
+[profile.dist]
+inherits = "release"
