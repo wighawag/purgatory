@@ -5,6 +5,7 @@
 	"type": "module",
 	"devDependencies": {
 		"@types/node": "^25.5.0",
+		"playwright": "1.62.1",
 		"prettier": "^3.8.1",
 		"prool": "^0.2.4",
 		"viem": "^2.47.6",

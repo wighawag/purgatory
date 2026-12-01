@@ -15,6 +15,7 @@ pub mod rpc;
 pub mod server;
 pub mod storage;
 pub mod time;
+pub mod ui;
 pub mod upstream;
 
 #[cfg(test)]

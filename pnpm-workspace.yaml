@@ -2,6 +2,7 @@ packages:
   - 'platforms/*'
   - 'packages/*'
   - 'test'
+  - 'web'
 allowBuilds:
   '@parcel/watcher': false
   core-js: false

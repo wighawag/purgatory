@@ -11,7 +11,7 @@ use crate::chain::{ChainIdentityGuard, GuardOptions};
 use crate::config::Config;
 use crate::storage::Storage;
 use crate::upstream::Upstream;
-use crate::{admin, api, cors, health, rpc};
+use crate::{admin, api, cors, health, rpc, ui};
 
 pub struct App {
     pub config: Config,
@@ -69,10 +69,13 @@ async fn not_found() -> (StatusCode, &'static str) {
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/", post(rpc::handle))
+        .route("/", post(rpc::handle).get(ui::redirect_root))
         .route("/rpc", post(rpc::handle))
         .route("/health", get(health::health))
         .route("/health/upstream", get(health::upstream))
+        .route("/ui", get(ui::root))
+        .route("/ui/", get(ui::root))
+        .route("/ui/{*path}", get(ui::file))
         .nest("/api/mempool", api::routes())
         .route("/api/admin/reset-db", post(admin::reset_db))
         .route(
