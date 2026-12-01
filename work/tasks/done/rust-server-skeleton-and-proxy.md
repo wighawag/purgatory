@@ -20,11 +20,11 @@ The first runnable Rust `purgatory` binary: a thin vertical path from CLI to HTT
 
 ## Acceptance criteria
 
-- [ ] `cargo build --release`, `cargo test`, `cargo fmt --check` and `cargo clippy -- -D warnings` pass.
-- [ ] Rust unit tests cover: schema setup is idempotent, `reset` restores the default state rows, a db file created by the TypeScript server (fixture created in a temp dir by the test) is read correctly, CLI precedence (flag > env > default).
-- [ ] Acceptance cases for health and for plain forwarding of non-intercepted methods pass with `PURGATORY_CMD` pointing at the Rust binary (list which acceptance cases are expected to pass at this stage in `test/README.md` or a vitest filter, so the remaining failures are the expected ones only).
-- [ ] The acceptance suite still passes fully against the TypeScript CLI.
-- [ ] Tests write db files only in temp dirs and remove them.
+- [x] `cargo build --release`, `cargo test`, `cargo fmt --check` and `cargo clippy -- -D warnings` pass.
+- [x] Rust unit tests cover: schema setup is idempotent, `reset` restores the default state rows, a db file created by the TypeScript server (fixture created in a temp dir by the test) is read correctly, CLI precedence (flag > env > default).
+- [x] Acceptance cases for health and for plain forwarding of non-intercepted methods pass with `PURGATORY_CMD` pointing at the Rust binary (list which acceptance cases are expected to pass at this stage in `test/README.md` or a vitest filter, so the remaining failures are the expected ones only).
+- [x] The acceptance suite still passes fully against the TypeScript CLI.
+- [x] Tests write db files only in temp dirs and remove them.
 
 ## Blocked by
 
@@ -41,3 +41,21 @@ The acceptance suite in `test/` (from `acceptance-suite-out-of-process`) is the 
 FIRST, check this task against current reality (launch snapshot, may have DRIFTED): did the acceptance harness land with `PURGATORY_CMD` and a temp-dir db as assumed? If not, stop and report.
 
 RECORD non-obvious in-scope decisions in a `## Decisions` block at the end of your final report.
+
+## Decisions
+
+- The crate is a library plus a thin `main.rs`: `config`, `storage`, `upstream`, `rpc`, `health`, `cors`, `server`, `time`. Later modules plug into `server::App` (shared state) and the seam in `rpc::handle`.
+- Runtime is tokio `current_thread`; SQLite calls run on the blocking pool behind one `std::sync::Mutex<Connection>`. Smaller footprint than a multi-thread runtime, and the db is serialized by the mutex anyway.
+- The schema SQL is COPIED into `crates/purgatory/src/schema/{db,drop}.sql` now (the crate owns it from the start) rather than included from `packages/server`; it is byte-identical to the TypeScript copy. `setup` runs it with `execute_batch`; `reset` runs drop + setup in one SQLite transaction.
+- File dbs are switched to WAL with a 5 s busy timeout. The journal mode is persisted in the file; libsql and `node:sqlite` both open WAL files, so the db stays usable by the TypeScript version.
+- Configuration is resolved by a pure function (`Config::try_resolve(args, env)`) instead of clap's `env` attribute, so precedence is unit-testable without mutating the process environment. Empty values (`RPC_URL=""`) count as unset, as the TypeScript `||` chain did. The environment is `.env` < `.env.local` < real environment, all from the working directory.
+- Default `--rpc-url` is `http://localhost:8545` as the task states. Note: the published TypeScript CLI effectively defaulted to `http://localhost:8546` because it loaded its packaged `.env.default` (`RPC_URL=http://localhost:8546`, `DEV=true`); the Rust binary ships no such file. The README task must state the real default.
+- `--reset-db` always resets (it is an explicit flag); the TypeScript CLI went through `/api/admin/reset-db`, which only worked because its `.env.default` set `DEV=true`.
+- Startup output reproduces the TypeScript lines verbatim, including the debug-looking `true` / `{"success":true}` after `setting up db...`, because scripts may wait on them.
+- Listening on all interfaces binds `[::]` and `0.0.0.0` (the second bind is skipped when the IPv6 socket is dual-stack), so `localhost` works whether it resolves to `::1` or `127.0.0.1`.
+- CORS is a small custom middleware reproducing Hono's `cors({origin: '*', credentials: true, ...})` exactly (the request `Origin` is reflected, `Vary: Origin`, every `OPTIONS` answered 204), instead of `tower-http`'s `CorsLayer`, which refuses wildcard origin with credentials. Compared header by header against the TypeScript server.
+- Forwarded responses are passed through as the upstream's bytes (validated as JSON), not re-serialized. An upstream answering non-JSON is treated as unavailable (`-32603 Upstream unavailable: ...`, HTTP 502); TypeScript threw a generic 500 there. The HTTP client ignores `HTTP(S)_PROXY` (as Node's fetch does) and has a 10 s connect timeout.
+- Unknown routes and wrong methods answer `404 Not Found` as text, as Hono did (axum would answer 405 for a wrong method).
+- `/health` `version` is the crate version (TypeScript hard-coded `0.1.0`).
+- Added acceptance cases that pass on both implementations: `api/health.test.ts` (5 cases: health shape, upstream ok, upstream unreachable 503, CORS preflight and response headers) and two in `api/rpc.test.ts` (batch refused with `-32600`/`null` id/400; JSON-RPC on `/`). The suite is 52 cases, all green against the TypeScript CLI. The stage filter is `test:rust-stage` (14 cases green against the Rust binary), documented in `test/README.md`.
+- Crate version starts at `0.0.9` (the current npm `purgatory` package version); the distribution task bumps it.

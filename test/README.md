@@ -37,3 +37,11 @@ pnpm --filter purgatory-acceptance test chain/restart.test.ts -t "new chain id"
 ## Hidden CLI option
 
 `--chain-recheck-interval-ms <ms>` sets how long a chain identity check is trusted (default 2000). The restart tests use it; it is not shown in `--help`.
+
+## Rust binary, stage by stage
+
+While the Rust rewrite is in progress, `pnpm test:acceptance:rust-stage` (root) builds `target/release/purgatory` and runs only the cases expected to pass at the current stage (`test:rust-stage` in `test/package.json`, a vitest file and name filter); `pnpm test:acceptance:rust` runs the whole suite against it.
+
+| Stage (task)                     | Cases expected to pass against the Rust binary                                                       |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `rust-server-skeleton-and-proxy` | `basic.test.ts`, `api/health.test.ts`, `api/rpc.test.ts` "pass-through methods" and "error handling" |

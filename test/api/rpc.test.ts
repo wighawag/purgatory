@@ -377,6 +377,37 @@ describe('RPC API', () => {
 			expect(json.error.message).toContain('Invalid Request');
 		});
 
+		it('returns invalid request for a batch (unsupported)', async () => {
+			const res = await app.request('/rpc', {
+				method: 'POST',
+				headers: {'Content-Type': 'application/json'},
+				body: JSON.stringify([
+					{jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: []},
+				]),
+			});
+
+			expect(res.status).toBe(400);
+			const json = await res.json();
+			expect(json.id).toBeNull();
+			expect(json.error.code).toBe(-32600);
+		});
+
+		it('serves JSON-RPC on / as on /rpc', async () => {
+			const res = await app.request('/', {
+				method: 'POST',
+				headers: {'Content-Type': 'application/json'},
+				body: JSON.stringify({
+					jsonrpc: '2.0',
+					id: 7,
+					method: 'eth_chainId',
+					params: [],
+				}),
+			});
+
+			const json = await res.json();
+			expect(json).toEqual({jsonrpc: '2.0', id: 7, result: '0x7a69'});
+		});
+
 		it('returns invalid request for wrong jsonrpc version', async () => {
 			const res = await app.request('/rpc', {
 				method: 'POST',

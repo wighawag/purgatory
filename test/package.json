@@ -13,6 +13,7 @@
 	"scripts": {
 		"test": "vitest run",
 		"format": "prettier --write .",
-		"format:check": "prettier --check ."
+		"format:check": "prettier --check .",
+		"test:rust-stage": "vitest run basic.test.ts api/health.test.ts api/rpc.test.ts -t \"Basic|Health|pass-through|error handling\""
 	}
 }
